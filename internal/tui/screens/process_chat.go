@@ -238,8 +238,9 @@ func (m ProcessChatModel) waitForProcExit() tea.Cmd {
 }
 
 func (m ProcessChatModel) runAutoStats() tea.Cmd {
+	// Capture on the Bubble Tea update goroutine before the async command starts.
+	logs := m.logViewer.Logs()
 	return func() tea.Msg {
-		logs := m.logViewer.Logs()
 		out, err := m.orch.RunStats(context.Background(), logs)
 		if err != nil {
 			return queryResultMsg{err: err}
