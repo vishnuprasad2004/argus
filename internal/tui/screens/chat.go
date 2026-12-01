@@ -78,6 +78,11 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case components.LogRefreshMsg:
+		if m.LogViewer != nil {
+			m.LogViewer.HandleRefresh(msg)
+		}
+		return m, nil
 
 	// WindowSizeMsg fires immediately on start — this is where we bootstrap
 	case tea.WindowSizeMsg:
@@ -96,10 +101,11 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, entry := range msg.logs {
 			m.LogViewer.AppendLog(entry)
 		}
+		refreshCmd := m.LogViewer.ScheduleRefresh(m.Ctx)
 		if m.target.IsLive {
-			return m, m.startLiveStream(msg.collector)
+			return m, tea.Batch(refreshCmd, m.startLiveStream(msg.collector))
 		}
-		return m, nil
+		return m, refreshCmd
 
 	// stream channels ready — store them and start read chain
 	case streamReadyMsg:
@@ -108,7 +114,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// one live log line arrived — append and schedule next read
 	case newLogEntryMsg:
 		m.LogViewer.AppendLog(types.LogEntry(msg))
-		return m, m.waitForNextLog()
+		return m, tea.Batch(m.waitForNextLog(), m.LogViewer.ScheduleRefresh(m.Ctx))
 
 	// stream ended — container stopped or error
 	case streamEndedMsg:
@@ -124,7 +130,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.LogViewer.AppendLog(warning)
 		m.logFeed = nil // disable further reads
-		return m, nil
+		return m, m.LogViewer.ScheduleRefresh(m.Ctx)
 
 		// orchestrator finished — re-enable input and show answer
 	case workspace.QueryResultMsg:
@@ -195,6 +201,9 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.FocusedPanel = (m.FocusedPanel + 1) % 2 // toggle between 0 and 1
 			return m, nil
 		case "esc":
+			if m.LogViewer != nil {
+				m.LogViewer.StopRefresh()
+			}
 			m.Cancel()
 			return m, func() tea.Msg { return SwitchToSourceSelect{} }
 		}
@@ -496,6 +505,9 @@ func (m ChatModel) presetHandler() func(string) (tea.Cmd, bool) {
 	return func(input string) (tea.Cmd, bool) {
 		switch input {
 		case "/quit":
+			if m.LogViewer != nil {
+				m.LogViewer.StopRefresh()
+			}
 			m.Cancel()
 			return tea.Quit, true
 		}

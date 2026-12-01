@@ -83,6 +83,11 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case components.LogRefreshMsg:
+		if m.logViewer != nil {
+			m.logViewer.HandleRefresh(msg)
+		}
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		debugLog("FileChatModel: WindowSizeMsg %dx%d initialized=%v", msg.Width, msg.Height, m.initialized)
@@ -107,6 +112,7 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, entry := range msg.logs {
 			m.logViewer.AppendLog(entry)
 		}
+		refreshCmd := m.logViewer.ScheduleRefresh(m.ctx)
 		// show a summary line in answer panel
 		summary := fmt.Sprintf("Loaded **%d lines** from `%s`",
 			len(msg.logs), m.collector.Name())
@@ -114,7 +120,7 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			styles.AgentAnswer.Render("◆ Argus")+"\n"+
 				styles.RenderMarkdown(summary, m.width-4))
 		m.refreshAnswerVP()
-		return m, nil
+		return m, refreshCmd
 
 	case queryResultMsg:
 		m.queryBar.Enable()
@@ -165,6 +171,9 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "esc":
+			if m.logViewer != nil {
+				m.logViewer.StopRefresh()
+			}
 			m.cancel()
 			return m, func() tea.Msg { return SwitchToSourceSelect{} }
 		}
@@ -222,6 +231,9 @@ func (m FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 			m.answerVP.SetContent("")
 			return nil
 		case "/quit":
+			if m.logViewer != nil {
+				m.logViewer.StopRefresh()
+			}
 			m.cancel()
 			return tea.Quit
 		default:

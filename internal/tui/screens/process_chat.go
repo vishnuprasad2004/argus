@@ -80,6 +80,11 @@ func (m ProcessChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case components.LogRefreshMsg:
+		if m.logViewer != nil {
+			m.logViewer.HandleRefresh(msg)
+		}
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -105,10 +110,11 @@ func (m ProcessChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// one log line from the running process
 	case procLogMsg:
 		m.logViewer.AppendLog(types.LogEntry(msg))
+		refreshCmd := m.logViewer.ScheduleRefresh(m.ctx)
 		if !m.exited {
-			return m, m.waitForNextProcLog()
+			return m, tea.Batch(m.waitForNextProcLog(), refreshCmd)
 		}
-		return m, nil
+		return m, refreshCmd
 
 	// process exited — show stats automatically
 	case procExitedMsg:
@@ -123,11 +129,12 @@ func (m ProcessChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		warning := types.LogEntry{Level: "WARN", Source: "argus", Message: result.Message}
 		m.logViewer.AppendLog(warning)
+		refreshCmd := m.logViewer.ScheduleRefresh(m.ctx)
 		m.answerContent = append(m.answerContent, statusLine)
 		m.refreshAnswerVP()
 
 		// auto-run stats, no LLM cost
-		return m, m.runAutoStats()
+		return m, tea.Batch(refreshCmd, m.runAutoStats())
 
 	case queryResultMsg:
 		m.queryBar.Enable()
@@ -171,6 +178,9 @@ func (m ProcessChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.focusedPanel = (m.focusedPanel + 1) % 2 // toggle between 0 and 1
 			return m, nil
 		case "esc":
+			if m.logViewer != nil {
+				m.logViewer.StopRefresh()
+			}
 			m.cancel()
 			return m, func() tea.Msg { return SwitchToSourceSelect{} }
 		}
@@ -263,6 +273,9 @@ func (m ProcessChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 			m.refreshAnswerVP()
 			return nil
 		case "/quit":
+			if m.logViewer != nil {
+				m.logViewer.StopRefresh()
+			}
 			if m.proc != nil {
 				m.proc.Kill()
 			}
