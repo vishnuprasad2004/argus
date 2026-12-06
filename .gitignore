@@ -6,3 +6,46 @@
 repomix-output.xml
 
 /bin
+
+# Argus runtime artifacts
+.argus-session.log
+*.log
+
+# Compiled binaries
+*.exe
+*.exe~
+*.test
+*.dll
+*.so
+*.dylib
+
+# Go profiling artifacts
+*.pprof
+*.prof
+coverage.out
+coverage.html
+
+# Generated performance audit artifacts
+docs/performance-audit/**/raw/
+docs/performance-audit/**/go-cache/
+
+# Build output
+/bin/
+/dist/
+/build/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Temporary files
+*.tmp
+*.bak
+*~
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+*.py
