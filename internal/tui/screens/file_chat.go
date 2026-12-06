@@ -203,7 +203,7 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m FileChatModel) loadFile() tea.Cmd {
 	return func() tea.Msg {
-		logs, err := m.collector.FetchLogs(m.opts)
+		logs, err := m.collector.FetchLogs(m.ctx, m.opts)
 		return fileLogsLoadedMsg{logs: logs, err: err}
 	}
 }

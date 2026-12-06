@@ -25,7 +25,10 @@ type queryResultMsg struct {
 	err    error
 }
 
-type streamReadyMsg struct{}
+type streamReadyMsg struct {
+	logs <-chan types.LogEntry
+	errs <-chan error
+}
 
 type logsLoadedMsg struct {
 	logs      []types.LogEntry
@@ -38,8 +41,10 @@ type ChatModel struct {
 	workspace.Core // all the shared workspace state and logic
 
 	target    docker.ContainerTarget // the container we're attached to
-	logFeed   chan types.LogEntry    // channel for live log lines from Docker
 	dockerCli *dockerclient.Client   // used for metrics
+	collector *docker.DockerCollector
+	liveLogs <-chan types.LogEntry
+	streamErrs <-chan error
 }
 
 func NewChatModel(target docker.ContainerTarget, llm *agents.GeminiClient) ChatModel {
@@ -53,7 +58,6 @@ func NewChatModel(target docker.ContainerTarget, llm *agents.GeminiClient) ChatM
 	return ChatModel{
 		target:    target,
 		Core:      workspace.NewCore(ctx, cancel, llm),
-		logFeed:   make(chan types.LogEntry, 500),
 		dockerCli: cli,
 		// logViewer intentionally nil here — initialized in relayout()
 		// because we don't know terminal dimensions yet
@@ -98,6 +102,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// historical logs fetched — fill viewer, optionally start stream
 	case logsLoadedMsg:
+		m.collector = msg.collector
 		for _, entry := range msg.logs {
 			m.LogViewer.AppendLog(entry)
 		}
@@ -105,10 +110,12 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.target.IsLive {
 			return m, tea.Batch(refreshCmd, m.startLiveStream(msg.collector))
 		}
+		if msg.collector != nil { _ = msg.collector.Close(); m.collector = nil }
 		return m, refreshCmd
 
 	// stream channels ready — store them and start read chain
 	case streamReadyMsg:
+		m.liveLogs, m.streamErrs = msg.logs, msg.errs
 		return m, m.waitForNextLog() // start the chain
 
 	// one live log line arrived — append and schedule next read
@@ -118,6 +125,11 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// stream ended — container stopped or error
 	case streamEndedMsg:
+		if m.Ctx.Err() != nil {
+			if m.collector != nil { _ = m.collector.Close(); m.collector = nil }
+			m.liveLogs, m.streamErrs = nil, nil
+			return m, nil
+		}
 		warning := types.LogEntry{
 			Level:  "WARN",
 			Source: "argus",
@@ -129,7 +141,8 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}(),
 		}
 		m.LogViewer.AppendLog(warning)
-		m.logFeed = nil // disable further reads
+		if m.collector != nil { _ = m.collector.Close(); m.collector = nil }
+		m.liveLogs, m.streamErrs = nil, nil
 		return m, m.LogViewer.ScheduleRefresh(m.Ctx)
 
 		// orchestrator finished — re-enable input and show answer
@@ -205,6 +218,8 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.LogViewer.StopRefresh()
 			}
 			m.Cancel()
+			if m.collector != nil { _ = m.collector.Close(); m.collector = nil }
+			if m.dockerCli != nil { _ = m.dockerCli.Close(); m.dockerCli = nil }
 			return m, func() tea.Msg { return SwitchToSourceSelect{} }
 		}
 	}
@@ -246,13 +261,15 @@ func (m ChatModel) loadLogs() tea.Cmd {
 			return queryResultMsg{err: fmt.Errorf("docker: %w", err)}
 		}
 
-		logs, err := collector.FetchLogs(context.Background(), m.target, docker.FetchOptions{
+		logs, err := collector.FetchLogs(m.Ctx, m.target, docker.FetchOptions{
 			TailLines: "200",
 		})
 		// fmt.Fprintf(os.Stderr, "DEBUG: fetched %d logs, err=%v\n", len(logs), err)
 		if err != nil {
+			_ = collector.Close()
 			return queryResultMsg{err: fmt.Errorf("fetch logs: %w", err)}
 		}
+		if m.Ctx.Err() != nil { _ = collector.Close(); return nil }
 
 		return logsLoadedMsg{logs: logs, collector: collector}
 	}
@@ -263,44 +280,32 @@ func (m ChatModel) loadLogs() tea.Cmd {
 func (m ChatModel) startLiveStream(collector *docker.DockerCollector) tea.Cmd {
 
 	return func() tea.Msg {
-		logCh, _ := collector.Stream(m.Ctx, m.target)
-
-		go func() {
-			for {
-				select {
-				case entry, ok := <-logCh:
-					if !ok {
-						return
-					}
-					m.logFeed <- entry
-				case <-m.Ctx.Done():
-					return
-				}
-			}
-		}()
-
-		return streamReadyMsg{}
+		logCh, errCh := collector.Stream(m.Ctx, m.target)
+		return streamReadyMsg{logs: logCh, errs: errCh}
 	}
 }
 
 // waitForNextLog blocks until one log line arrives then returns it
 // Update reschedules this after each line — creates a continuous chain
 func (m ChatModel) waitForNextLog() tea.Cmd {
-	if m.logFeed == nil {
+	if m.liveLogs == nil {
 		return nil
 	}
-	feed := m.logFeed // capture in closure — safe because chan is reference type
+	feed := m.liveLogs
+	errs := m.streamErrs
 	ctx := m.Ctx
 
 	return func() tea.Msg {
 		select {
 		case entry, ok := <-feed:
 			if !ok {
-				return streamEndedMsg{}
+				err, ok := <-errs
+				if !ok { return streamEndedMsg{} }
+				return streamEndedMsg{err: err}
 			}
 			return newLogEntryMsg(entry)
 		case <-ctx.Done():
-			return streamEndedMsg{}
+			return nil
 		}
 	}
 }
@@ -509,6 +514,8 @@ func (m ChatModel) presetHandler() func(string) (tea.Cmd, bool) {
 				m.LogViewer.StopRefresh()
 			}
 			m.Cancel()
+			if m.collector != nil { _ = m.collector.Close() }
+			if m.dockerCli != nil { _ = m.dockerCli.Close() }
 			return tea.Quit, true
 		}
 		return nil, false // not handled — Core handles the rest

@@ -3,9 +3,9 @@ package docker
 import (
 	"context"
 	"fmt"
-	"strings"
 	"github.com/docker/docker/api/types/container"
 	dockerclient "github.com/docker/docker/client"
+	"strings"
 )
 
 func NewDockerCollector() (*DockerCollector, error) {
@@ -17,6 +17,14 @@ func NewDockerCollector() (*DockerCollector, error) {
 		return nil, fmt.Errorf("docker collector: %w", err)
 	}
 	return &DockerCollector{client: cli}, nil
+}
+
+// Close releases the Docker client's idle connections. Active calls are canceled by their contexts.
+func (d *DockerCollector) Close() error {
+	if d == nil || d.client == nil {
+		return nil
+	}
+	return d.client.Close()
 }
 
 // Ping checks if Docker daemon is running before we do anything
@@ -52,6 +60,6 @@ func (d *DockerCollector) ListContainers(ctx context.Context) ([]ContainerTarget
 }
 
 func isContainerRunning(status string) bool {
-    s := strings.ToLower(status)
-    return strings.HasPrefix(s, "up") || strings.Contains(s, "running")
+	s := strings.ToLower(status)
+	return strings.HasPrefix(s, "up") || strings.Contains(s, "running")
 }

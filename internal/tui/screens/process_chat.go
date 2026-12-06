@@ -18,6 +18,7 @@ import (
 
 type procLogMsg types.LogEntry
 type procExitedMsg process.ProcessResult
+type procLogsDoneMsg struct{}
 type procStartedMsg struct {
 	logCh    <-chan types.LogEntry
 	resultCh <-chan process.ProcessResult
@@ -49,6 +50,8 @@ type ProcessChatModel struct {
 	logCh    <-chan types.LogEntry
 	resultCh <-chan process.ProcessResult
 	exited   bool // true once process has stopped
+	logsDone bool
+	pendingExit *process.ProcessResult
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -115,11 +118,22 @@ func (m ProcessChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.waitForNextProcLog(), refreshCmd)
 		}
 		return m, refreshCmd
+	case procLogsDoneMsg:
+		m.logsDone = true
+		if m.pendingExit != nil {
+			result := *m.pendingExit
+			return m, func() tea.Msg { return procExitedMsg(result) }
+		}
+		return m, nil
 
 	// process exited — show stats automatically
 	case procExitedMsg:
-		m.exited = true
 		result := process.ProcessResult(msg)
+		if !m.logsDone {
+			m.pendingExit = &result
+			return m, nil
+		}
+		m.exited = true
 
 		var statusLine string
 		if result.Err != nil {
@@ -229,11 +243,12 @@ func (m ProcessChatModel) waitForNextProcLog() tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		entry, ok := <-m.logCh
-		if !ok {
-			return nil // channel closed, process exit handled separately
+		select {
+		case entry, ok := <-m.logCh:
+			if !ok { return procLogsDoneMsg{} }
+			return procLogMsg(entry)
+		case <-m.ctx.Done(): return nil
 		}
-		return procLogMsg(entry)
 	}
 }
 
@@ -242,8 +257,12 @@ func (m ProcessChatModel) waitForProcExit() tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		result := <-m.resultCh
-		return procExitedMsg(result)
+		select {
+		case result, ok := <-m.resultCh:
+			if !ok { return nil }
+			return procExitedMsg(result)
+		case <-m.ctx.Done(): return nil
+		}
 	}
 }
 

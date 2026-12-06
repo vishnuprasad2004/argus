@@ -2,6 +2,7 @@ package file
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -57,7 +58,8 @@ func (f *FileCollector) Path() string { return f.path }
 
 
 
-func (f *FileCollector) FetchLogs(opts FetchOptions) ([]types.LogEntry, error) {
+func (f *FileCollector) FetchLogs(ctx context.Context, opts FetchOptions) ([]types.LogEntry, error) {
+    if err := ctx.Err(); err != nil { return nil, err }
     file, err := os.Open(f.path)
     if err != nil {
         return nil, fmt.Errorf("cannot open file: %w", err)
@@ -74,6 +76,7 @@ func (f *FileCollector) FetchLogs(opts FetchOptions) ([]types.LogEntry, error) {
     scanner.Buffer(buf, 1024*1024)
 
     for scanner.Scan() {
+        if err := ctx.Err(); err != nil { return nil, err }
         lines = append(lines, scanner.Text())
     }
     if err := scanner.Err(); err != nil {

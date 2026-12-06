@@ -1,83 +1,108 @@
 package docker
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
-
-	"bufio"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/vishnuprasad2004/argus/internal/types"
 )
 
-// Stream tails logs from one container and sends them as LogEntry
-// returns two channels:
-//
-//	logCh — one LogEntry per log line
-//	errCh — any error including "container stopped"
-//
-// caller does: logCh, errCh := collector.Stream(ctx, target)
+// Stream returns a bounded log stream and a one-result completion channel.
+// The producer owns and closes both channels; sends stop promptly on ctx cancellation.
 func (d *DockerCollector) Stream(ctx context.Context, target ContainerTarget) (<-chan types.LogEntry, <-chan error) {
-	// buffered channels — like BlockingQueue(100) in Java
-	// buffered means sender won't block if receiver is slightly slow
-	logCh := make(chan types.LogEntry, 100)
-	errCh := make(chan error, 1)
-
-	// run in background goroutine — like new Thread().start() in Java
-	// Stream() returns immediately, logs flow in background
+	logs := make(chan types.LogEntry, 100)
+	errs := make(chan error, 1)
 	go func() {
-		defer close(logCh) // always close channels when goroutine exits
-		defer close(errCh) // this signals caller that stream ended
-
-		// ask Docker for log stream — like getting an InputStream
+		defer close(logs)
+		defer close(errs)
 		reader, err := d.client.ContainerLogs(ctx, target.ID, container.LogsOptions{
-			ShowStdout: true,
-			ShowStderr: true,
-			Follow:     true, // keep streaming (like tail -f)
-			Tail:       "50", // start with last 50 lines, then live
-			Timestamps: true, // include timestamps in each line
+			ShowStdout: true, ShowStderr: true, Follow: true, Tail: "50", Timestamps: true,
 		})
 		if err != nil {
-			errCh <- fmt.Errorf("container logs: %w", err)
+			errs <- fmt.Errorf("container logs: %w", err)
 			return
 		}
-		defer reader.Close()
-
-		// IMPORTANT: Docker multiplexes stdout+stderr with an 8-byte binary
-		// header on each line. Without stdcopy, you get garbage characters.
-		// io.Pipe() = Java's PipedInputStream/PipedOutputStream
-		pr, pw := io.Pipe()
-		go func() {
-			// StdCopy strips the headers and writes clean text to pw
-			stdcopy.StdCopy(pw, pw, reader)
-			pw.Close()
-		}()
-
-		// read line by line — like BufferedReader.readLine() in Java
-		scanner := bufio.NewScanner(pr)
-		for scanner.Scan() {
-			select {
-			case <-ctx.Done():
-				// context cancelled — user quit or timeout
-				errCh <- fmt.Errorf("stream cancelled for %s", target.Name)
-				return
-			default:
-				// normal path — parse line and send to channel
-				entry := parseDockerLine(scanner.Text(), target)
-				logCh <- entry
-			}
+		err = readDockerStream(ctx, reader, func(line string) error {
+			entry := parseDockerLine(line, target)
+			return sendLog(ctx, logs, entry)
+		})
+		if err == nil {
+			err = fmt.Errorf("container %s stopped", target.Name)
+		} else if ctx.Err() != nil {
+			err = ctx.Err()
 		}
+		errs <- err
+	}()
+	return logs, errs
+}
 
-		// scanner.Scan() returned false — stream ended
-		// check why: error or clean container exit
-		if err := scanner.Err(); err != nil {
-			errCh <- fmt.Errorf("scanner: %w", err)
-		} else {
-			errCh <- fmt.Errorf("container %s stopped", target.Name)
+func sendLog(ctx context.Context, logs chan<- types.LogEntry, entry types.LogEntry) error {
+	select {
+	case logs <- entry:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// readDockerStream owns reader and joins the Docker multiplexing copier before returning.
+func readDockerStream(ctx context.Context, reader io.ReadCloser, consume func(string) error) error {
+	pr, pw := io.Pipe()
+	copyDone := make(chan error, 1)
+	go func() {
+		_, err := stdcopy.StdCopy(pw, pw, reader)
+		_ = pw.CloseWithError(err)
+		copyDone <- err
+	}()
+	cancelDone := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-ctx.Done():
+			_ = reader.Close()
+			_ = pr.CloseWithError(ctx.Err())
+		case <-cancelDone:
 		}
 	}()
-
-	return logCh, errCh
+	scanner := bufio.NewScanner(pr)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	var consumeErr error
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			consumeErr = err
+			break
+		}
+		if err := consume(scanner.Text()); err != nil {
+			consumeErr = err
+			break
+		}
+	}
+	scanErr := scanner.Err()
+	if consumeErr != nil || scanErr != nil {
+		_ = reader.Close()
+		_ = pr.CloseWithError(io.ErrClosedPipe)
+	}
+	copyErr := <-copyDone
+	close(cancelDone)
+	<-watcherDone
+	_ = reader.Close()
+	_ = pr.Close()
+	if consumeErr != nil {
+		return consumeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if scanErr != nil {
+		return fmt.Errorf("docker log scanner: %w", scanErr)
+	}
+	if copyErr != nil && ctx.Err() == nil {
+		return fmt.Errorf("docker log stream copy: %w", copyErr)
+	}
+	return nil
 }
