@@ -21,10 +21,10 @@ type Dims struct {
     TotalHeight int
 
     // fixed region heights
-    HeaderHeight  int // always 2
+    HeaderHeight  int // one rendered header row
     TabBarHeight  int // 1 in narrow mode, 0 in wide
-    FooterHeight  int // always 2
-    QueryHeight   int // always 3
+    FooterHeight  int // rule, shortcut keys, descriptions, and focused-panel row
+    QueryHeight   int // leading spacer, input, and trailing spacer
 
     // pane dimensions (wide mode)
     LogPaneWidth      int
@@ -44,8 +44,8 @@ func Compute(width, height int) Dims {
     d := Dims{
         TotalWidth:   width,
         TotalHeight:  height,
-        HeaderHeight: 2,
-        FooterHeight: 2,
+        HeaderHeight: 1,
+        FooterHeight: 4,
         QueryHeight:  3,
     }
 
@@ -54,7 +54,8 @@ func Compute(width, height int) Dims {
         d.Mode = ModeWide
         d.TabBarHeight = 0
 
-        paneHeight := height - d.HeaderHeight - d.FooterHeight - d.QueryHeight
+        // The viewport sits below a pane rule and above a one-row log status.
+        paneHeight := height - d.HeaderHeight - d.FooterHeight - d.QueryHeight - 2
         if paneHeight < 1 {
             paneHeight = 1
         }
@@ -71,7 +72,9 @@ func Compute(width, height int) Dims {
         d.Mode        = ModeNarrow
         d.TabBarHeight = 1
 
-        paneHeight := height - d.HeaderHeight - d.TabBarHeight - d.FooterHeight - d.QueryHeight
+        // Narrow mode also reserves the tab bar; both pane modes need a rule
+        // and one log-status row outside the viewport itself.
+        paneHeight := height - d.HeaderHeight - d.TabBarHeight - d.FooterHeight - d.QueryHeight - 2
         if paneHeight < 1 {
             paneHeight = 1
         }
