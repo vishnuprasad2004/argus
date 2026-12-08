@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
@@ -41,6 +42,7 @@ type Core struct {
 	// lifecycle
 	Ctx    context.Context
 	Cancel context.CancelFunc
+	AIRequests AIRequestState
 
 	// streaming state
 	StreamingAnswer string
@@ -106,12 +108,13 @@ func (c *Core) Relayout() {
 			c.LogViewer.Resize(logW, logH)
 		}
 
-		c.AnswerVP.Width  = insW
-		c.AnswerVP.Height = insH
-		c.AnswerVP = viewport.New(insW, insH)
 		if !c.AnswerReady {
+			c.AnswerVP = viewport.New(insW, insH)
 			c.AnswerReady = true
 		}
+		c.AnswerVP.Width = insW
+		c.AnswerVP.Height = insH
+		c.resizeAnswerViewport()
 	} else {
 		paneW := c.Dims.PaneWidth - 2
 		paneH := c.Dims.PaneHeight
@@ -130,5 +133,34 @@ func (c *Core) Relayout() {
 			c.AnswerVP.Width = paneW
 			c.AnswerVP.Height = paneH
 		}
+		c.resizeAnswerViewport()
 	}
+}
+
+// UpdateMetrics keeps the metrics block and answer viewport inside the same
+// fixed-height insights pane.
+func (c *Core) UpdateMetrics(metrics docker.ContainerMetrics) {
+	c.MetricsPanel.Update(metrics)
+	c.ShowMetrics = true
+	c.resizeAnswerViewport()
+	if c.AnswerReady {
+		c.AnswerVP.GotoBottom()
+	}
+}
+
+func (c *Core) resizeAnswerViewport() {
+	if !c.AnswerReady {
+		return
+	}
+	paneHeight := c.Dims.PaneHeight
+	if c.Dims.IsWide() {
+		paneHeight = c.Dims.InsightsPaneHeight
+	}
+	if c.ShowMetrics {
+		// RenderView adds a newline after MetricsPanel.View(). Reserve its rows
+		// before sizing the scrolling answer area.
+		metricsRows := strings.Count(c.MetricsPanel.View(), "\n") + 1
+		paneHeight -= metricsRows
+	}
+	c.AnswerVP.Height = max(1, paneHeight)
 }

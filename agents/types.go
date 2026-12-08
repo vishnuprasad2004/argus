@@ -11,6 +11,11 @@ type ConversationTurn struct {
     Content string
 }
 
+// ChatStreamer is the narrow model seam used by the orchestrator and deterministic tests.
+type ChatStreamer interface {
+	ChatStream(context.Context, string, []ConversationTurn, string, func(string)) (string, error)
+}
+
 
 type AgentInput struct {
 	Query   string
@@ -44,6 +49,7 @@ type Tool interface {
 type EventType string
 
 const (
+	EventThinking EventType = "thinking"
     EventToolCall EventType = "tool_call"
     EventAnswer   EventType = "answer"
     EventWarning  EventType = "warning"
@@ -52,6 +58,7 @@ const (
 )
 
 type AgentEvent struct {
+  RequestID uint64
   Type    EventType // "thinking" | "tool_call" | "tool_result" | "answer"
   Tool    string
   Message string

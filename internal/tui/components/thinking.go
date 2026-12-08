@@ -57,6 +57,9 @@ func (t *ThinkingIndicator) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case AgentEventMsg:
 		switch agents.EventType(msg.Type) { // cast to EventType here
+		case agents.EventThinking:
+			t.visible = true
+			t.currentVerb = randomVerb()
 		case agents.EventToolCall:
 			t.visible     = true
 			t.currentVerb = randomVerb()

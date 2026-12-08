@@ -11,7 +11,7 @@ import (
 )
 
 type Orchestrator struct {
-	client     *GeminiClient
+	client     ChatStreamer
 	logAgent   *LogAnalysisAgent
 	rcaAgent   *RCAAgent
 	statsAgent *StatsAgent
@@ -43,19 +43,29 @@ REASON: why you need it
 Otherwise just reply normally.
 `
 
-func NewOrchestrator(client *GeminiClient) *Orchestrator {
-	if client == nil {
-		return &Orchestrator{
-			Events: make(chan AgentEvent, 10),
-			// client stays nil — Chat() will return error not panic
+func NewOrchestrator(client ChatStreamer) *Orchestrator {
+	store, _ := memory.NewStore()
+	var gemini *GeminiClient
+	if concrete, ok := client.(*GeminiClient); ok {
+		gemini = concrete
+		if gemini == nil {
+			client = nil
 		}
 	}
-	store, _ := memory.NewStore()
-
 	return &Orchestrator{
-		client:     client,
-		logAgent:   &LogAnalysisAgent{client: client},
-		rcaAgent:   &RCAAgent{client: client},
+		client: client,
+		logAgent: func() *LogAnalysisAgent {
+			if gemini == nil {
+				return nil
+			}
+			return &LogAnalysisAgent{client: gemini}
+		}(),
+		rcaAgent: func() *RCAAgent {
+			if gemini == nil {
+				return nil
+			}
+			return &RCAAgent{client: gemini}
+		}(),
 		statsAgent: &StatsAgent{}, // no LLM needed
 		Events:     make(chan AgentEvent, 10),
 		memory:     store,
@@ -63,10 +73,21 @@ func NewOrchestrator(client *GeminiClient) *Orchestrator {
 }
 
 func (o *Orchestrator) Run(ctx context.Context, query string, logs []types.LogEntry, sourceNames ...string) (string, error) {
+	return o.RunRequest(ctx, 0, query, logs, sourceNames...)
+}
+
+// RunRequest emits only nonterminal events. Its return value is the single terminal result.
+func (o *Orchestrator) RunRequest(ctx context.Context, requestID uint64, query string, logs []types.LogEntry, sourceNames ...string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	// check for remember command first
 	if isRemember, section, fact := parseRememberCommand(query); isRemember {
 		return o.handleRemember(section, fact)
+	}
+	if o.client == nil {
+		return "", fmt.Errorf("AI not configured — add GEMINI_API_KEY to ~/.argus/config.yaml")
 	}
 	o.history = append(o.history, ConversationTurn{
 		Role:    "user",
@@ -92,28 +113,23 @@ func (o *Orchestrator) Run(ctx context.Context, query string, logs []types.LogEn
 	// ── single streaming call ─────────────────────────────────────────
 	// stream everything — check if first line is a tool call
 	var full strings.Builder
-	var firstLine string
-	firstLineDone := false
-
 	_, err := o.client.ChatStream(ctx, systemPrompt,
 		o.history[:len(o.history)-1], userMsg,
 		func(chunk string) {
 			full.WriteString(chunk)
-
-			// capture first line to check for TOOL: prefix
-			if !firstLineDone {
-				firstLine += chunk
-				if strings.Contains(firstLine, "\n") {
-					firstLineDone = true
-				}
-			}
-
-			// only fire chunks if NOT a tool call
-			// we check after full response below
 		},
 	)
 	if err != nil {
-		return o.fallbackToStats(ctx, logs, err)
+		if full.Len() > 0 {
+			if emitErr := o.emitChunks(ctx, requestID, full.String()); emitErr != nil {
+				return full.String(), emitErr
+			}
+			return full.String(), err
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return o.fallbackToStats(ctx, requestID, logs, err)
 	}
 
 	response := strings.TrimSpace(full.String())
@@ -121,29 +137,38 @@ func (o *Orchestrator) Run(ctx context.Context, query string, logs []types.LogEn
 	// ── tool call or direct answer ────────────────────────────────────
 	if strings.HasPrefix(response, "TOOL:") {
 		// was a tool call — handle it (will stream the synthesis)
-		return o.handleToolCall(ctx, response, query, logs, historyStr.String())
+		return o.handleToolCall(ctx, requestID, response, query, logs, historyStr.String())
 	}
 
 	// ── direct answer — fire chunks to TUI now ────────────────────────
 	// split into small chunks so TUI renders progressively
-	const chunkSize = 50 // characters per chunk
-
-	for i := 0; i < len(response); i += chunkSize {
-		end := i + chunkSize
-		if end > len(response) {
-			end = len(response)
-		}
-		chunk := response[i:end]
-		o.Events <- AgentEvent{
-			Type:    EventChunk,
-			Tool:    "orchestrator",
-			Message: chunk,
-		}
+	if err := o.emitChunks(ctx, requestID, response); err != nil {
+		return response, err
 	}
 
 	o.history = append(o.history, ConversationTurn{Role: "assistant", Content: response})
-	o.Events <- AgentEvent{Type: EventAnswer, Tool: "orchestrator", Message: response}
 	return response, nil
+}
+
+func (o *Orchestrator) emit(ctx context.Context, requestID uint64, event AgentEvent) error {
+	event.RequestID = requestID
+	select {
+	case o.Events <- event:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (o *Orchestrator) emitChunks(ctx context.Context, requestID uint64, response string) error {
+	runes := []rune(response)
+	for i := 0; i < len(runes); i += 50 {
+		end := min(i+50, len(runes))
+		if err := o.emit(ctx, requestID, AgentEvent{Type: EventChunk, Tool: "orchestrator", Message: string(runes[i:end])}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (o *Orchestrator) buildSystemPrompt(query string, sourceNames []string) string {
@@ -176,7 +201,7 @@ Otherwise reply normally.`
 	return base
 }
 
-func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, originalQuery string, logs []types.LogEntry, historyStr string) (string, error) {
+func (o *Orchestrator) handleToolCall(ctx context.Context, requestID uint64, toolResponse, originalQuery string, logs []types.LogEntry, historyStr string) (string, error) {
 
 	// parse which tool orch asked for
 	// response looks like: "TOOL: log_analysis\nREASON: user asking about errors"
@@ -184,7 +209,9 @@ func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, origina
 	toolName := strings.TrimPrefix(lines[0], "TOOL:")
 	toolName = strings.TrimSpace(toolName)
 
-	o.Events <- AgentEvent{Type: EventToolCall, Tool: toolName, Message: "running..."}
+	if err := o.emit(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: toolName, Message: "running..."}); err != nil {
+		return "", err
+	}
 
 	// run the tool
 	var toolResult string
@@ -192,6 +219,9 @@ func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, origina
 
 	switch toolName {
 	case "log_analysis":
+		if o.logAgent == nil {
+			return "", fmt.Errorf("log analysis unavailable: AI not configured")
+		}
 		out, e := o.logAgent.Run(ctx, AgentInput{Logs: logs, Query: originalQuery})
 		toolResult, err = out.Result, e
 
@@ -200,6 +230,9 @@ func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, origina
 		toolResult, err = out.Result, e
 
 	case "rca":
+		if o.logAgent == nil || o.rcaAgent == nil {
+			return "", fmt.Errorf("root cause analysis unavailable: AI not configured")
+		}
 		// rca needs log analysis first
 		logOut, e := o.logAgent.Run(ctx, AgentInput{Logs: logs, Query: originalQuery})
 		if e != nil {
@@ -216,7 +249,9 @@ func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, origina
 		return "", fmt.Errorf("tool %s: %w", toolName, err)
 	}
 
-	o.Events <- AgentEvent{Type: EventToolCall, Tool: toolName, Message: "done"}
+	if err := o.emit(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: toolName, Message: "done"}); err != nil {
+		return "", err
+	}
 
 	// feed tool result BACK to orchestrator so IT writes the final answer
 	// this is key — tool result is not shown raw, orch synthesizes it
@@ -236,24 +271,29 @@ func (o *Orchestrator) handleToolCall(ctx context.Context, toolResponse, origina
 		`, historyStr, toolName, toolResult, originalQuery)
 
 	var full strings.Builder
+	var emitErr error
 	_, err = o.client.ChatStream(ctx, SYSTEM_PROMPT,
 		o.history[:len(o.history)-1], finalPrompt,
 		func(chunk string) {
 			full.WriteString(chunk)
-			o.Events <- AgentEvent{
-				Type:    EventChunk,
-				Tool:    "orchestrator",
-				Message: chunk,
+			if emitErr == nil {
+				emitErr = o.emit(ctx, requestID, AgentEvent{
+					Type:    EventChunk,
+					Tool:    "orchestrator",
+					Message: chunk,
+				})
 			}
 		},
 	)
+	if emitErr != nil {
+		return full.String(), emitErr
+	}
 	if err != nil {
-		return "", err
+		return full.String(), err
 	}
 
 	final := full.String()
 	o.history = append(o.history, ConversationTurn{Role: "assistant", Content: final})
-	o.Events <- AgentEvent{Type: EventAnswer, Tool: "orchestrator", Message: final}
 	return final, nil
 }
 
@@ -263,38 +303,20 @@ func (o *Orchestrator) RunStats(ctx context.Context, logs []types.LogEntry) (Age
 	return o.statsAgent.Run(ctx, AgentInput{Logs: logs})
 }
 
-// streamFinalAnswer streams the response chunk by chunk via Events channel
-func (o *Orchestrator) streamFinalAnswer(
-	ctx context.Context,
-	system, query, logContext string,
-	full *strings.Builder,
-) error {
-	userMsg := fmt.Sprintf("%s\n\n%s", query, logContext)
-
-	_, err := o.client.ChatStream(ctx, system, o.history[:len(o.history)-1], userMsg,
-		func(chunk string) {
-			full.WriteString(chunk)
-			// fire each chunk as an event — TUI listens and appends
-			o.Events <- AgentEvent{
-				Type:    EventChunk,
-				Tool:    "orchestrator",
-				Message: chunk,
-			}
-		},
-	)
-	return err
-}
-
-func (o *Orchestrator) fallbackToStats(ctx context.Context, logs []types.LogEntry, originalErr error) (string, error) {
-	o.Events <- AgentEvent{
+func (o *Orchestrator) fallbackToStats(ctx context.Context, requestID uint64, logs []types.LogEntry, originalErr error) (string, error) {
+	if err := o.emit(ctx, requestID, AgentEvent{
 		Type:    EventWarning,
 		Message: "AI unavailable — showing stats only",
+	}); err != nil {
+		return "", err
 	}
 	out, err := o.statsAgent.Run(ctx, AgentInput{Logs: logs})
 	if err != nil {
 		return "", originalErr // both failed, return original error
 	}
-	return out.Result + "\n\n⚠ AI analysis unavailable", nil
+	fallback := out.Result + "\n\n⚠ AI analysis unavailable"
+	o.history = append(o.history, ConversationTurn{Role: "assistant", Content: fallback})
+	return fallback, nil
 }
 
 // parseRememberCommand detects "remember that..." queries
@@ -349,12 +371,6 @@ func (o *Orchestrator) handleRemember(section, fact string) (string, error) {
 
 	if err := o.memory.AppendAgent(section, fact); err != nil {
 		return "", fmt.Errorf("remember: %w", err)
-	}
-
-	o.Events <- AgentEvent{
-		Type:    EventAnswer,
-		Tool:    "memory",
-		Message: fmt.Sprintf("Got it — saved to %s in agent.md", section),
 	}
 
 	return fmt.Sprintf("Got it. I've noted that under **%s** in your agent memory.\nI'll use this in future sessions.", section), nil

@@ -31,13 +31,13 @@ func (c *Core) RenderView(header string) string {
 
 	metricsStr := ""
 	if c.ShowMetrics {
-			metricsStr = c.MetricsPanel.View() + "\n"
+		metricsStr = c.MetricsPanel.View() + "\n"
 	}
 
 	if len(c.AnswerContent) == 0 {
-			insightsContent = metricsStr + "  " + insightsPadding.Render(styles.Muted.Render("Ask a question below..."))
+		insightsContent = metricsStr + "  " + insightsPadding.Render(styles.Muted.Render("Ask a question below..."))
 	} else {
-			insightsContent = metricsStr + insightsPadding.Render(c.AnswerVP.View())
+		insightsContent = metricsStr + insightsPadding.Render(c.AnswerVP.View())
 	}
 	if thinkingStr != "" {
 		insightsContent += "\n" + lipgloss.NewStyle().
@@ -69,10 +69,10 @@ func (c *Core) RenderView(header string) string {
 		b.WriteString(layout.TabBar(c.Dims.PaneWidth, c.FocusedPanel))
 		b.WriteString("\n")
 		if c.FocusedPanel == 0 {
-			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)) + "\n")
+			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)));b.WriteString("\n")
 			b.WriteString(c.LogViewer.View())
 		} else {
-			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)) + "\n")
+			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)));b.WriteString("\n")
 			b.WriteString(insightsContent)
 		}
 		b.WriteString("\n")
@@ -88,6 +88,7 @@ func (c *Core) renderFooter() string {
 
 	shortcuts := []struct{ key, desc string }{
 		{"↑↓", "scroll"},
+		{"ctrl+c", "cancel AI"},
 		{"ctrl+f", "follow"},
 		{"tab", "switch panel"},
 		{"esc", "back"},

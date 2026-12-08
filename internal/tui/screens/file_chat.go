@@ -11,6 +11,7 @@ import (
 	filecollector "github.com/vishnuprasad2004/argus/internal/collectors/file"
 	"github.com/vishnuprasad2004/argus/internal/tui/components"
 	"github.com/vishnuprasad2004/argus/internal/tui/styles"
+	"github.com/vishnuprasad2004/argus/internal/tui/workspace"
 	"github.com/vishnuprasad2004/argus/internal/types"
 )
 
@@ -41,6 +42,7 @@ type FileChatModel struct {
 	cancel context.CancelFunc
 
 	streamingAnswer string
+	aiRequests workspace.AIRequestState
 }
 
 func NewFileChatModel(
@@ -136,33 +138,20 @@ func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
 		return m, nil
 
+	case workspace.AIRequestCompletionMsg:
+		workspace.HandleAIRequestCompletion(&m.aiRequests, msg, &m.streamingAnswer, &m.answerContent, m.width-4, &m.queryBar, &m.thinking, m.refreshAnswerVP)
+		return m, nil
+
 	case components.AgentEventMsg:
-    switch agents.EventType(msg.Type) {
-
-    case agents.EventChunk:
-        // append chunk to current streaming answer
-        // if no streaming answer in progress, start one
-        m.appendChunk(msg.Message)
-        cmd := m.thinking.Update(msg)
-        return m, tea.Batch(cmd, m.watchOrchestratorEvents())
-
-    case agents.EventAnswer:
-        // streaming done — finalize and re-enable input
-        m.finalizeStreamingAnswer()
-        m.queryBar.Enable()
-        m.thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
-        return m, nil
-
-    default:
-        cmd := m.thinking.Update(msg)
-        return m, tea.Batch(cmd, m.watchOrchestratorEvents())
-    }
+		return m, m.handleAIEvent(msg)
 
 	case components.QuerySubmitMsg:
 		return m, m.handleQuery(msg)
 
 	case tea.KeyMsg:
 		switch msg.String() {
+		case "ctrl+c":
+			if m.aiRequests.Cancel() { return m, nil }
 		case "tab":
 			if m.focusedPanel == 0 {
 				m.focusedPanel = 1
@@ -208,7 +197,8 @@ func (m FileChatModel) loadFile() tea.Cmd {
 	}
 }
 
-func (m FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
+func (m *FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
+	if m.aiRequests.ActiveID() != 0 { return nil }
 	userLine := styles.Brand.Render("❯ you") + "\n" +
 		styles.WrapText(msg.Input, m.width-10)
 	m.answerContent = append(m.answerContent, userLine)
@@ -217,6 +207,7 @@ func (m FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 	if msg.IsPreset {
 		switch msg.Input {
 		case "/stats":
+			if m.orch == nil { return func() tea.Msg { return queryResultMsg{err:fmt.Errorf("statistics unavailable")} } }
 			logs := m.logViewer.Logs()
 			out, err := m.orch.RunStats(context.Background(), logs)
 			result := ""
@@ -243,26 +234,24 @@ func (m FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 		}
 	}
 
-	m.queryBar.Disable()
 	logs := m.logViewer.Logs()
-	return tea.Batch(
-		m.watchOrchestratorEvents(),
-		func() tea.Msg {
-			result, err := m.orch.Run(m.ctx, msg.Input, logs, "log files")
-			return queryResultMsg{result: result, err: err}
-		},
-	)
+	_, _, cmd, ok := m.aiRequests.Start(m.ctx, m.orch, msg.Input, logs, "log files")
+	if !ok { return nil }
+	m.queryBar.Disable()
+	m.streamingAnswer = ""
+	m.thinking.Update(components.AgentEventMsg{Type:agents.EventThinking, RequestID:m.aiRequests.ActiveID()})
+	return cmd
 }
 
-func (m FileChatModel) watchOrchestratorEvents() tea.Cmd {
-	return func() tea.Msg {
-		select {
-		case event := <-m.orch.Events:
-			return components.AgentEventMsg(event)
-		case <-m.ctx.Done():
-			return nil
-		}
+func (m *FileChatModel) handleAIEvent(msg components.AgentEventMsg) tea.Cmd {
+	if !m.aiRequests.Accepts(msg.RequestID) {
+		if id := m.aiRequests.ActiveID(); id != 0 { return workspace.WatchAIRequestEvents(m.orch, id, m.aiRequests.Context()) }
+		return nil
 	}
+	var cmd tea.Cmd
+	if agents.EventType(msg.Type) == agents.EventChunk { m.appendChunk(msg.Message) }
+	cmd = m.thinking.Update(msg)
+	return tea.Batch(cmd, workspace.WatchAIRequestEvents(m.orch, msg.RequestID, m.aiRequests.Context()))
 }
 
 func (m *FileChatModel) refreshAnswerVP() {
@@ -302,41 +291,42 @@ func (m FileChatModel) View() string {
 		styles.Brand.Render("argus"),
 		styles.Title.Render(m.collector.Name()),
 		styles.Muted.Render(m.collector.Path()),
-		styles.Muted.Render("tab: switch panel  esc: back  /stats /clear /quit"),
+		styles.Muted.Render("tab: switch panel  ctrl+c: cancel AI  esc: back  /stats /clear /quit"),
 	)
 	b.WriteString(header)
 
 	if m.focusedPanel == 0 {
-		b.WriteString(styles.Brand.Render(strings.Repeat("─", m.width)) + "\n")
+		b.WriteString(styles.Brand.Render(strings.Repeat("─", m.width)));b.WriteString("\n")
 	} else {
-		b.WriteString(styles.HRuleStr(m.width) + "\n")
+		b.WriteString(styles.HRuleStr(m.width));b.WriteString("\n")
 	}
-	b.WriteString(m.logViewer.View() + "\n")
+	b.WriteString(m.logViewer.View());b.WriteString("\n")
 
 	if m.focusedPanel == 1 {
-		b.WriteString(styles.Brand.Render(strings.Repeat("─", m.width)) + "\n")
+		b.WriteString(styles.Brand.Render(strings.Repeat("─", m.width)));b.WriteString("\n")
 	} else {
-		b.WriteString(styles.HRuleStr(m.width) + "\n")
+		b.WriteString(styles.HRuleStr(m.width));b.WriteString("\n")
 	}
 
 	if m.answerReady {
 		if len(m.answerContent) == 0 {
-			b.WriteString("  " + styles.Muted.Render("ask a question below...") + "\n")
+			b.WriteString("  ");b.WriteString(styles.Muted.Render("ask a question below..."));b.WriteString("\n")
 		} else {
-			b.WriteString(m.answerVP.View() + "\n")
+			b.WriteString(m.answerVP.View());b.WriteString("\n")
 		}
 	}
 
-	b.WriteString(styles.HRuleStr(m.width) + "\n")
+	b.WriteString(styles.HRuleStr(m.width));b.WriteString("\n")
 
 	if t := m.thinking.View(); t != "" {
-		b.WriteString(t + "\n")
+		b.WriteString(t);b.WriteString("\n")
 	}
 
-	b.WriteString("\n" + m.queryBar.View() + "\n")
+	b.WriteString("\n");b.WriteString(m.queryBar.View());b.WriteString("\n")
 
 	focused := map[int]string{0: "logs", 1: "answers"}[m.focusedPanel]
 	shortcuts := []struct{ key, desc string }{
+		{"ctrl+c", "cancel AI"},
 			{"↑↓",     "scroll"},
 			{"tab",    "switch panel"},
 			{"esc",    "back"},
@@ -355,10 +345,10 @@ func (m FileChatModel) View() string {
 			}
 	}
 
-	b.WriteString(styles.HRuleStr(m.width) + "\n")
-	b.WriteString("  " + keys.String() + "\n")
-	b.WriteString("  " + descs.String() + "\n")
-	b.WriteString("  " + styles.Muted.Render("panel: "+focused) + "\n")
+	b.WriteString(styles.HRuleStr(m.width));b.WriteString("\n")
+	b.WriteString("  ");b.WriteString(keys.String());b.WriteString("\n")
+	b.WriteString("  ");b.WriteString(descs.String());b.WriteString("\n")
+	b.WriteString("  ");b.WriteString(styles.Muted.Render("panel: " + focused));b.WriteString("\n")
 
 	return b.String()
 }

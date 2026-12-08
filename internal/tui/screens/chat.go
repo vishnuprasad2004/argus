@@ -154,8 +154,15 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.AnswerContent = append(m.AnswerContent, errLine)
 			m.refreshAnswerVP()
 		}
-		// success path intentionally empty — EventAnswer handles it
+		if msg.Err == nil && msg.Result != "" {
+			answer := styles.AgentAnswer.Render("◆ Argus") + "\n" + styles.RenderMarkdown(msg.Result, m.Width-4)
+			m.AnswerContent = append(m.AnswerContent, answer)
+			m.RefreshAnswerVP()
+		}
 		m.Thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
+		return m, nil
+	case workspace.AIRequestCompletionMsg:
+		m.HandleAIRequestCompletion(msg)
 		return m, nil
 
 	case workspace.AppendAnswerMsg:
@@ -171,26 +178,12 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.fetchMetrics()
 
 	case workspace.MetricsUpdatedMsg:
-		m.MetricsPanel.Update(msg.Metrics)
-		m.ShowMetrics = true
+		m.UpdateMetrics(msg.Metrics)
 		return m, workspace.StartMetricsTicker() // reschedule
 
 	// agent event — forward to thinking indicator
 	case components.AgentEventMsg:
-		switch agents.EventType(msg.Type) {
-		case agents.EventChunk:
-			m.AppendChunk(msg.Message)
-			cmd := m.Thinking.Update(msg)
-			return m, tea.Batch(cmd, m.WatchOrchestratorEvents())
-		case agents.EventAnswer:
-			m.finalizeStreamingAnswer()
-			m.QueryBar.Enable()
-			m.Thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
-			return m, nil
-		default:
-			cmd := m.Thinking.Update(msg)
-			return m, tea.Batch(cmd, m.WatchOrchestratorEvents())
-		}
+		return m, m.HandleAgentEvent(msg)
 	// user submitted query or preset command
 	case components.QuerySubmitMsg:
 		logs := m.LogViewer.Logs()
@@ -199,6 +192,8 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// keyboard shortcuts
 	case tea.KeyMsg:
 		switch msg.String() {
+		case "ctrl+c":
+			if m.CancelAIRequest() { return m, nil }
 		case "ctrl+f":
 			if m.FocusedPanel == 0 && m.LogViewer != nil {
 				m.LogViewer.ToggleFollow()
@@ -466,7 +461,7 @@ func (m ChatModel) View() string {
 		dot,
 		styles.Title.Render(m.target.Name),
 		styles.Muted.Render(m.target.Image),
-		styles.Muted.Render("tab: switch panel  esc: back  /stats /clear /quit"),
+		styles.Muted.Render("tab: switch panel  ctrl+c: cancel AI  esc: back  /stats /clear /quit"),
 	)
 	return m.Core.RenderView(header)
 }

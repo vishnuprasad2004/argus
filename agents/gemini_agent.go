@@ -17,7 +17,7 @@ type GeminiClient struct {
 }
 
 func CreateAgent(cfg *config.Config) (*GeminiClient, error) {
-	if cfg.GeminiAPIKey == "" {
+	if cfg == nil || strings.TrimSpace(cfg.GeminiAPIKey) == "" {
 		return nil, fmt.Errorf("GEMINI_API_KEY not set")
 	}
 
@@ -133,11 +133,7 @@ func (g *GeminiClient) ChatStream(
 
     for result, err := range iter {
         if err != nil {
-            // partial response is still useful — return what we got
-            if full.Len() > 0 {
-                return full.String(), nil
-            }
-            return "", fmt.Errorf("stream: %w", err)
+			return full.String(), fmt.Errorf("stream: %w", err)
         }
 
         chunk := result.Text()
@@ -146,7 +142,9 @@ func (g *GeminiClient) ChatStream(
         }
 
         full.WriteString(chunk)
-        onChunk(chunk) // fire each chunk to caller immediately
+		if onChunk != nil {
+			onChunk(chunk)
+		}
     }
 
     return full.String(), nil
@@ -187,6 +185,9 @@ func (g *GeminiClient) buildContents(
 }
 
 func CreateAgentWithConfig(cfg *config.Config) (*GeminiClient, error) {
+	if cfg == nil || strings.TrimSpace(cfg.GeminiAPIKey) == "" {
+		return nil, fmt.Errorf("GEMINI_API_KEY not set")
+	}
 	ctx := context.Background()
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  cfg.GeminiAPIKey,
