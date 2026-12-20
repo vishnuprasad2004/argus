@@ -140,11 +140,17 @@ func (c *Core) Relayout() {
 // UpdateMetrics keeps the metrics block and answer viewport inside the same
 // fixed-height insights pane.
 func (c *Core) UpdateMetrics(metrics docker.ContainerMetrics) {
+	follow := c.AnswerVP.AtBottom()
+	offset := c.AnswerVP.YOffset
 	c.MetricsPanel.Update(metrics)
 	c.ShowMetrics = true
 	c.resizeAnswerViewport()
 	if c.AnswerReady {
-		c.AnswerVP.GotoBottom()
+		if follow {
+			c.AnswerVP.GotoBottom()
+		} else {
+			c.AnswerVP.SetYOffset(offset)
+		}
 	}
 }
 

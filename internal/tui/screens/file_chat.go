@@ -255,9 +255,15 @@ func (m *FileChatModel) handleAIEvent(msg components.AgentEventMsg) tea.Cmd {
 }
 
 func (m *FileChatModel) refreshAnswerVP() {
+	follow := m.answerVP.AtBottom()
+	offset := m.answerVP.YOffset
 	content := strings.Join(m.answerContent, "\n\n")
 	m.answerVP.SetContent(content)
-	m.answerVP.GotoBottom()
+	if follow {
+		m.answerVP.GotoBottom()
+	} else {
+		m.answerVP.SetYOffset(offset)
+	}
 }
 
 func (m *FileChatModel) relayout() {

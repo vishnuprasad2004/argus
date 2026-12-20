@@ -180,7 +180,9 @@ func (c *Core) HandleQuery(
 	logs []types.LogEntry,
 	onPreset func(string) (tea.Cmd, bool), // returns cmd + handled bool
 ) tea.Cmd {
-	if c.AIRequests.ActiveID() != 0 { return nil }
+	if c.AIRequests.ActiveID() != 0 {
+		return nil
+	}
 	wrapWidth := c.Width - 4
 	if c.Dims.IsWide() {
 		wrapWidth = c.Dims.InsightsPaneWidth - 4
@@ -251,13 +253,7 @@ func (c *Core) WatchOrchestratorEvents(requestID uint64, requestCtx context.Cont
 // ── answer management ─────────────────────────────────────────────────────
 
 func (c *Core) RefreshAnswerVP() {
-	wrapWidth := c.Width - 4
-	if c.Dims.IsWide() {
-		wrapWidth = c.Dims.InsightsPaneWidth - 6 // extra padding
-	}
-	if wrapWidth <= 0 {
-		wrapWidth = 60
-	}
+	wrapWidth := c.answerRenderWidth()
 
 	var wrapped []string
 	for _, answer := range c.AnswerContent {
@@ -267,9 +263,15 @@ func (c *Core) RefreshAnswerVP() {
 			Render(answer))
 	}
 
+	follow := c.AnswerVP.AtBottom()
+	offset := c.AnswerVP.YOffset
 	content := strings.Join(wrapped, "\n\n")
 	c.AnswerVP.SetContent(content)
-	c.AnswerVP.GotoBottom()
+	if follow {
+		c.AnswerVP.GotoBottom()
+	} else {
+		c.AnswerVP.SetYOffset(offset)
+	}
 }
 
 func (c *Core) AppendChunk(chunk string) {
@@ -289,10 +291,21 @@ func (c *Core) FinalizeStreamingAnswer() {
 		return
 	}
 	last := len(c.AnswerContent) - 1
-	rendered := styles.RenderMarkdown(c.StreamingAnswer, c.Width-4)
+	rendered := styles.RenderMarkdown(c.StreamingAnswer, c.answerRenderWidth())
 	c.AnswerContent[last] = styles.AgentAnswer.Render("◆ Argus") + "\n" + rendered
 	c.StreamingAnswer = ""
 	c.RefreshAnswerVP()
+}
+
+func (c *Core) answerRenderWidth() int {
+	width := c.Width - 4
+	if c.Dims.IsWide() {
+		width = c.Dims.InsightsPaneWidth - 6 // account for pane padding and borders
+	}
+	if width <= 0 {
+		return 60
+	}
+	return width
 }
 
 // HandleAgentEvent processes streaming events from the orchestrator.
@@ -327,7 +340,7 @@ func (c *Core) HandleAIRequestCompletion(msg AIRequestCompletionMsg) bool {
 	c.QueryBar.Enable()
 	c.Thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
 	if msg.Result != "" {
-		rendered := styles.RenderMarkdown(msg.Result, c.Width-4)
+		rendered := styles.RenderMarkdown(msg.Result, c.answerRenderWidth())
 		answer := styles.AgentAnswer.Render("◆ Argus") + "\n" + rendered
 		if c.StreamingAnswer != "" && len(c.AnswerContent) > 0 {
 			c.AnswerContent[len(c.AnswerContent)-1] = answer

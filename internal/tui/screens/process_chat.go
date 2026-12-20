@@ -345,9 +345,15 @@ func (m *ProcessChatModel) relayout() {
 
 // call this every time answerContent changes
 func (m *ProcessChatModel) refreshAnswerVP() {
+	follow := m.answerVP.AtBottom()
+	offset := m.answerVP.YOffset
 	content := strings.Join(m.answerContent, "\n\n")
 	m.answerVP.SetContent(content)
-	m.answerVP.GotoBottom() // auto scroll to latest answer
+	if follow {
+		m.answerVP.GotoBottom()
+	} else {
+		m.answerVP.SetYOffset(offset)
+	}
 }
 
 // ── view ──────────────────────────────────────────────────────────────────

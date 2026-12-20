@@ -33,7 +33,10 @@ Rules:
 - If the user is just chatting ("ok thanks", "got it", "cool") — reply conversationally, NO tools.
 - If the user asks a follow-up on your previous answer — answer from context, NO tools unless new info needed.
 - Only call a tool if the answer genuinely requires reading the logs.
-- Be concise. No markdown. You are in a terminal.
+- Use clear Markdown that reads well in a terminal. Keep explanations concise and use headings or lists when they improve readability.
+- When providing code, put it in fenced Markdown blocks labeled with the correct language (such as go or bash). Preserve indentation and line breaks; never put code in a table or flatten it into prose.
+- For multi-file examples, label each code block with its file path. Provide complete, directly usable examples when practical; mark partial snippets clearly and do not replace important code with unexplained ellipses.
+- Separate a short explanation from the code. Put commands in their own fenced bash block.
 - You remember the full conversation below.
 
 When you need a tool, reply EXACTLY in this format and nothing else:
@@ -182,7 +185,9 @@ Rules:
 - Casual replies → respond conversationally, NO tools
 - Follow-up questions → answer from context, NO tools unless needed
 - Only call a tool if the answer requires reading logs
-- Be concise. Use markdown.
+- Use clear, concise Markdown that reads well in a terminal.
+- When providing code, use fenced code blocks with the correct language identifier, preserve indentation, and label blocks with file paths when showing multiple files. Never flatten code into prose or a table.
+- Give a short explanation separately from the code; do not omit important code with unexplained ellipses.
 
 When you need a tool, reply EXACTLY:
 TOOL: tool_name
