@@ -11,7 +11,7 @@ var (
     ColorBg       = lipgloss.Color("#0a0a0a") // near black
     ColorSurface  = lipgloss.Color("#1a1a1a") // slightly lighter
     ColorBorder   = lipgloss.Color("#2a2a2a") // very subtle separator
-    ColorPrimary  = lipgloss.Color("#cc785c") // claude orange-brown
+    ColorPrimary  = lipgloss.Color("#0DB7ED") // brand blue
     ColorBlue     = lipgloss.Color("#5c9fcc") // blue for info
     ColorGreen    = lipgloss.Color("#5ccc8a") // green for success
     ColorYellow   = lipgloss.Color("#ccb85c") // yellow for warn
@@ -19,7 +19,7 @@ var (
     ColorMuted    = lipgloss.Color("#666666") // timestamps, hints
     ColorSubtle   = lipgloss.Color("#444444") // very faint — separators
     ColorText     = lipgloss.Color("#dddddd") // primary text
-    ColorAccent   = lipgloss.Color("#cc785c") // same as primary
+    ColorAccent   = lipgloss.Color("#60A5FA") // lighter secondary brand accent
 )
 
 // ── Base styles ───────────────────────────────────────────────────────────
@@ -61,7 +61,7 @@ var (
 
     // agent event line
     AgentEvent = lipgloss.NewStyle().Foreground(ColorMuted)
-    AgentTool  = lipgloss.NewStyle().Foreground(ColorBlue)
+    AgentTool  = lipgloss.NewStyle().Foreground(ColorAccent)
     AgentAnswer = lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true)
 )
 
