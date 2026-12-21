@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -128,6 +129,12 @@ func functionCalls(content *genai.Content) []*genai.FunctionCall {
 	}
 	return calls
 }
+func functionCallsFromResponse(response *genai.GenerateContentResponse) []*genai.FunctionCall {
+	if candidate := firstCandidate(response); candidate != nil && candidate.Content != nil {
+		return functionCalls(candidate.Content)
+	}
+	return nil
+}
 func visibleText(content *genai.Content) string {
 	var b strings.Builder
 	for _, part := range content.Parts {
@@ -157,22 +164,29 @@ func (o *Orchestrator) RunRequest(ctx context.Context, requestID uint64, query s
 	registry := o.toolRegistry()
 	seen := make(map[string]bool)
 	var partial string
+	var streamed strings.Builder
 	rounds, executions := 0, 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return partial, err
 		}
-		modelResponse, err := o.client.GenerateTurn(ctx, o.buildSystemPrompt(query, sourceNames), turns, registry.declarations())
-		if err != nil {
-			if candidate := firstCandidate(modelResponse); candidate != nil && candidate.Content != nil {
-				if text := strings.TrimSpace(visibleText(candidate.Content)); text != "" {
-					partial = text
-				}
+		var eventErr error
+		modelResponse, err := o.client.StreamTurn(ctx, o.buildSystemPrompt(query, sourceNames), turns, registry.declarations(), func(text string) {
+			if text == "" || eventErr != nil {
+				return
 			}
+			streamed.WriteString(text)
+			eventErr = o.emit(ctx, requestID, AgentEvent{Type: EventChunk, Tool: "orchestrator", Message: text})
+		})
+		partial = streamed.String()
+		if eventErr != nil {
+			return partial, eventErr
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return partial, ctx.Err()
 			}
-			if partial != "" {
+			if errors.Is(err, ErrIncompleteFunctionCall) || partial != "" || executions > 0 || len(functionCallsFromResponse(modelResponse)) > 0 {
 				return partial, err
 			}
 			return o.fallbackToStats(ctx, requestID, logs, err)
@@ -182,17 +196,10 @@ func (o *Orchestrator) RunRequest(ctx context.Context, requestID uint64, query s
 			return partial, fmt.Errorf("Gemini returned an empty response")
 		}
 		turns = append(turns, candidate.Content)
-		if text := strings.TrimSpace(visibleText(candidate.Content)); text != "" {
-			partial = text
-		}
 		calls := functionCalls(candidate.Content)
 		if len(calls) == 0 {
-			partial = strings.TrimSpace(visibleText(candidate.Content))
-			if partial == "" {
+			if strings.TrimSpace(visibleText(candidate.Content)) == "" {
 				return "", fmt.Errorf("Gemini returned no answer text")
-			}
-			if err := o.emitChunks(ctx, requestID, partial); err != nil {
-				return partial, err
 			}
 			o.history = turns
 			return partial, nil
@@ -212,9 +219,13 @@ func (o *Orchestrator) RunRequest(ctx context.Context, requestID uint64, query s
 				Args map[string]any
 			}{call.Name, call.Args})
 			key := string(keyBytes)
+			toolCallID := call.ID
+			if toolCallID == "" {
+				toolCallID = fmt.Sprintf("%d:%d", requestID, executions)
+			}
 			var result string
 			var toolErr error
-			if err := o.emit(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: call.Name, Message: "started"}); err != nil {
+			if err := o.emit(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: call.Name, ToolCallID: toolCallID, ToolStatus: ToolStarted}); err != nil {
 				return partial, err
 			}
 			if seen[key] {
@@ -223,11 +234,14 @@ func (o *Orchestrator) RunRequest(ctx context.Context, requestID uint64, query s
 				seen[key] = true
 				result, toolErr = registry.execute(ctx, call.Name, ToolRequest{Query: query, Logs: logs}, call.Args)
 			}
-			status := "completed"
+			status := ToolCompleted
 			if toolErr != nil {
-				status = "failed"
+				status = ToolFailed
+				if errors.Is(toolErr, context.Canceled) || errors.Is(toolErr, context.DeadlineExceeded) {
+					status = ToolCanceled
+				}
 			}
-			if err := o.emit(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: call.Name, Message: status}); err != nil {
+			if err := o.emitToolStatus(ctx, requestID, AgentEvent{Type: EventToolCall, Tool: call.Name, ToolCallID: toolCallID, ToolStatus: status}); err != nil {
 				return partial, err
 			}
 			payload := map[string]any{"output": result}
@@ -249,15 +263,16 @@ func (o *Orchestrator) emit(ctx context.Context, requestID uint64, event AgentEv
 	}
 }
 
-func (o *Orchestrator) emitChunks(ctx context.Context, requestID uint64, response string) error {
-	runes := []rune(response)
-	for i := 0; i < len(runes); i += 50 {
-		end := min(i+50, len(runes))
-		if err := o.emit(ctx, requestID, AgentEvent{Type: EventChunk, Tool: "orchestrator", Message: string(runes[i:end])}); err != nil {
-			return err
+func (o *Orchestrator) emitToolStatus(ctx context.Context, requestID uint64, event AgentEvent) error {
+	if event.ToolStatus == ToolCanceled && ctx.Err() != nil {
+		event.RequestID = requestID
+		select {
+		case o.Events <- event:
+		default:
 		}
+		return ctx.Err()
 	}
-	return nil
+	return o.emit(ctx, requestID, event)
 }
 
 func (o *Orchestrator) buildSystemPrompt(query string, sourceNames []string) string {

@@ -10,7 +10,7 @@ import (
 // ChatModel is the narrow Gemini request seam used by the orchestrator and tests.
 // Keeping SDK content intact preserves function-call IDs and thought signatures.
 type ChatModel interface {
-	GenerateTurn(context.Context, string, []*genai.Content, []*genai.Tool) (*genai.GenerateContentResponse, error)
+	StreamTurn(context.Context, string, []*genai.Content, []*genai.Tool, func(string)) (*genai.GenerateContentResponse, error)
 }
 
 type AgentInput struct {
@@ -37,11 +37,22 @@ const (
 )
 
 type AgentEvent struct {
-	RequestID uint64
-	Type      EventType
-	Tool      string
-	Message   string
+	RequestID  uint64
+	Type       EventType
+	Tool       string
+	ToolCallID string
+	ToolStatus ToolStatus
+	Message    string
 }
+
+type ToolStatus string
+
+const (
+	ToolStarted   ToolStatus = "started"
+	ToolCompleted ToolStatus = "completed"
+	ToolFailed    ToolStatus = "failed"
+	ToolCanceled  ToolStatus = "canceled"
+)
 
 type Agent interface {
 	Name() string
