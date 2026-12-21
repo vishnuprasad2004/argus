@@ -355,6 +355,9 @@ func (l *LogViewer) renderLogs() string {
 		level := styles.LogStyle(entry.Level).Render(fmt.Sprintf("%-5s", entry.Level))
 
 		// source — muted
+		if len(entry.Source) > 12 {
+			entry.Source = entry.Source[:6] + "..." + entry.Source[len(entry.Source)-3:]
+		}
 		source := styles.Muted.Render(entry.Source)
 
 		// message — colored by level

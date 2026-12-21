@@ -86,7 +86,7 @@ func (m ContainerSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
             return m, func() tea.Msg {
                 return SwitchToChat{Target: selected}
             }
-        case "b": // b = go back
+        case "b", "esc": // return to source selection
             return m, func() tea.Msg { return SwitchToSourceSelect{} }
         }
 
@@ -111,7 +111,7 @@ func (m ContainerSelectModel) View() string {
     // error state
     if m.err != nil {
         errMsg := styles.LogError.Render("✗ " + m.err.Error())
-        hint   := styles.Muted.Render("\nMake sure Docker is running and try again.")
+        hint   := styles.Muted.Render("\nMake sure Docker is running and try again. Press esc to go back.")
         return title + "\n\n" + errMsg + hint
     }
 
