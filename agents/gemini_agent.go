@@ -26,7 +26,7 @@ func CreateAgent(cfg *config.Config) (*GeminiClient, error) {
 	if model == "" {
 		model = "gemini-2.5-flash"
 	}
-	
+
 	apiKey := cfg.GeminiAPIKey
 	if apiKey == "" {
 		return nil, fmt.Errorf("GEMINI_API_KEY not set")
@@ -43,17 +43,17 @@ func CreateAgent(cfg *config.Config) (*GeminiClient, error) {
 
 	return &GeminiClient{
 		client: client,
-		model: model, // fast, free tier, stable
+		model:  model, // fast, free tier, stable
 	}, nil
 }
 
 // Generate is a simple single-turn call — used by sub-agents
 func (g *GeminiClient) Generate(ctx context.Context, prompt string) (string, error) {
-	
+
 	if g == nil || g.client == nil {
-    return "", fmt.Errorf("Gemini client is not initialized — check your GEMINI_API_KEY in ~/.argus/config.yaml")
-  }
-	
+		return "", fmt.Errorf("Gemini client is not initialized — check your GEMINI_API_KEY in ~/.argus/config.yaml")
+	}
+
 	result, err := g.client.Models.GenerateContent(ctx,
 		g.model,
 		genai.Text(prompt),
@@ -65,125 +65,22 @@ func (g *GeminiClient) Generate(ctx context.Context, prompt string) (string, err
 	return result.Text(), nil
 }
 
-// Chat is a multi-turn call with history — used by orchestrator
-func (g *GeminiClient) Chat(ctx context.Context, system string, history []ConversationTurn, userMsg string) (string, error) {
-
+// GenerateTurn sends structured conversation parts and native declarations to Gemini.
+func (g *GeminiClient) GenerateTurn(ctx context.Context, system string, history []*genai.Content, tools []*genai.Tool) (*genai.GenerateContentResponse, error) {
 	if g == nil || g.client == nil {
-    return "", fmt.Errorf("Gemini client is not initialized — check your GEMINI_API_KEY in ~/.argus/config.yaml")
-  }
-	// build content history
-	var contents []*genai.Content
-
-	for _, turn := range history {
-		role := genai.RoleUser
-		if turn.Role == "assistant" {
-			role = genai.RoleModel
-		}
-		contents = append(contents, &genai.Content{
-			Role:  role,
-			Parts: []*genai.Part{genai.NewPartFromText(turn.Content)},
-		})
+		return nil, fmt.Errorf("Gemini client is not initialized — check your GEMINI_API_KEY in ~/.argus/config.yaml")
 	}
-
-	// add current user message
-	contents = append(contents, &genai.Content{
-		Role:  genai.RoleUser,
-		Parts: []*genai.Part{genai.NewPartFromText(userMsg)},
-	})
-
-	// system instruction goes on the model config
 	cfg := &genai.GenerateContentConfig{
-		SystemInstruction: &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(system)},
-		},
+		SystemInstruction: &genai.Content{Parts: []*genai.Part{genai.NewPartFromText(system)}},
+		Tools:             tools,
+		ToolConfig:        &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: genai.FunctionCallingConfigModeAuto}},
 	}
-
-	result, err := g.client.Models.GenerateContent(ctx,
-		g.model,
-		contents,
-		cfg,
-	)
+	result, err := g.client.Models.GenerateContent(ctx, g.model, history, cfg)
 	if err != nil {
-		return "", fmt.Errorf("chat: %w", err)
+		return nil, fmt.Errorf("chat: %w", err)
 	}
-	return result.Text(), nil
+	return result, nil
 }
-
-
-// ChatStream — streaming version, used for the FINAL answer shown to user
-// onChunk is called for each token chunk as it arrives
-// returns the full assembled response when done
-func (g *GeminiClient) ChatStream(
-    ctx context.Context,
-    system string,
-    history []ConversationTurn,
-    userMsg string,
-    onChunk func(string), // called per chunk — TUI uses this to render tokens
-) (string, error) {
-
-		if g == nil || g.client == nil {
-      return "", fmt.Errorf("Gemini client is not initialized — check your GEMINI_API_KEY in ~/.argus/config.yaml")
-    }
-
-    contents, cfg := g.buildContents(system, history, userMsg)
-
-    iter := g.client.Models.GenerateContentStream(ctx, g.model, contents, cfg)
-
-    var full strings.Builder
-
-    for result, err := range iter {
-        if err != nil {
-			return full.String(), fmt.Errorf("stream: %w", err)
-        }
-
-        chunk := result.Text()
-        if chunk == "" {
-            continue
-        }
-
-        full.WriteString(chunk)
-		if onChunk != nil {
-			onChunk(chunk)
-		}
-    }
-
-    return full.String(), nil
-}
-
-
-// buildContents shared between Chat and ChatStream
-func (g *GeminiClient) buildContents(
-    system string,
-    history []ConversationTurn,
-    userMsg string,
-) ([]*genai.Content, *genai.GenerateContentConfig) {
-    var contents []*genai.Content
-
-    for _, turn := range history {
-        role := genai.RoleUser
-        if turn.Role == "assistant" {
-            role = genai.RoleModel
-        }
-        contents = append(contents, &genai.Content{
-            Role:  role,
-            Parts: []*genai.Part{genai.NewPartFromText(turn.Content)},
-        })
-    }
-
-    contents = append(contents, &genai.Content{
-        Role:  genai.RoleUser,
-        Parts: []*genai.Part{genai.NewPartFromText(userMsg)},
-    })
-
-    cfg := &genai.GenerateContentConfig{
-        SystemInstruction: &genai.Content{
-            Parts: []*genai.Part{genai.NewPartFromText(system)},
-        },
-    }
-
-    return contents, cfg
-}
-
 func CreateAgentWithConfig(cfg *config.Config) (*GeminiClient, error) {
 	if cfg == nil || strings.TrimSpace(cfg.GeminiAPIKey) == "" {
 		return nil, fmt.Errorf("GEMINI_API_KEY not set")

@@ -90,7 +90,6 @@ func (s *AIRequestState) Start(parent context.Context, orch *agents.Orchestrator
 	if !ok {
 		return id, nil, nil, false
 	}
-	events := WatchAIRequestEvents(orch, id, requestCtx)
 	run := func() tea.Msg {
 		var result string
 		var err error
@@ -108,22 +107,21 @@ func (s *AIRequestState) Start(parent context.Context, orch *agents.Orchestrator
 		}
 		return AIRequestCompletionMsg{RequestID: id, Outcome: outcome, Result: result, Err: err}
 	}
-	if events == nil {
-		return id, requestCtx, run, true
-	}
-	return id, requestCtx, tea.Batch(events, run), true
+	return id, requestCtx, run, true
 }
 
 func WatchAIRequestEvents(orch *agents.Orchestrator, requestID uint64, requestCtx context.Context) tea.Cmd {
-	if orch == nil {
+	if orch == nil || requestCtx == nil {
 		return nil
 	}
 	return func() tea.Msg {
+		if requestCtx.Err() != nil { return nil }
 		select {
 		case event, ok := <-orch.Events:
 			if !ok {
 				return nil
 			}
+			if requestID != 0 && event.RequestID != requestID { return nil }
 			return components.AgentEventMsg(event)
 		case <-requestCtx.Done():
 			return nil
@@ -313,10 +311,7 @@ func (c *Core) answerRenderWidth() int {
 // Decision: this lives in Core so all screens get streaming for free.
 func (c *Core) HandleAgentEvent(msg components.AgentEventMsg) tea.Cmd {
 	if !c.AIRequests.Accepts(msg.RequestID) {
-		if id := c.AIRequests.ActiveID(); id != 0 {
-			return c.WatchOrchestratorEvents(id, c.AIRequests.Context())
-		}
-		return nil
+		return c.WatchOrchestratorEvents(0, c.Ctx)
 	}
 	var thinkCmd tea.Cmd
 	switch agents.EventType(msg.Type) {
@@ -325,11 +320,11 @@ func (c *Core) HandleAgentEvent(msg components.AgentEventMsg) tea.Cmd {
 		thinkCmd = c.Thinking.Update(msg)
 	case agents.EventAnswer:
 		// Completion is carried only by AIRequestCompletionMsg.
-		return c.WatchOrchestratorEvents(msg.RequestID, c.AIRequests.Context())
+		return c.WatchOrchestratorEvents(0, c.Ctx)
 	default:
 		thinkCmd = c.Thinking.Update(msg)
 	}
-	return tea.Batch(thinkCmd, c.WatchOrchestratorEvents(msg.RequestID, c.AIRequests.Context()))
+	return tea.Batch(thinkCmd, c.WatchOrchestratorEvents(0, c.Ctx))
 }
 
 // HandleAIRequestCompletion is the sole terminal transition for an AI request.

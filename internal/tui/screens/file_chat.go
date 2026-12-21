@@ -78,7 +78,7 @@ func debugLog(format string, args ...any) {
 
 func (m FileChatModel) Init() tea.Cmd {
 	debugLog("FileChatModel: Init() called")
-	return tea.Batch(m.thinking.Init(), tea.WindowSize())
+	return tea.Batch(m.thinking.Init(), tea.WindowSize(), workspace.WatchAIRequestEvents(m.orch, 0, m.ctx))
 }
 
 func (m FileChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -245,13 +245,12 @@ func (m *FileChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 
 func (m *FileChatModel) handleAIEvent(msg components.AgentEventMsg) tea.Cmd {
 	if !m.aiRequests.Accepts(msg.RequestID) {
-		if id := m.aiRequests.ActiveID(); id != 0 { return workspace.WatchAIRequestEvents(m.orch, id, m.aiRequests.Context()) }
-		return nil
+		return workspace.WatchAIRequestEvents(m.orch, 0, m.ctx)
 	}
 	var cmd tea.Cmd
 	if agents.EventType(msg.Type) == agents.EventChunk { m.appendChunk(msg.Message) }
 	cmd = m.thinking.Update(msg)
-	return tea.Batch(cmd, workspace.WatchAIRequestEvents(m.orch, msg.RequestID, m.aiRequests.Context()))
+	return tea.Batch(cmd, workspace.WatchAIRequestEvents(m.orch, 0, m.ctx))
 }
 
 func (m *FileChatModel) refreshAnswerVP() {

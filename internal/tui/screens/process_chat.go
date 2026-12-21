@@ -76,6 +76,7 @@ func (m ProcessChatModel) Init() tea.Cmd {
 	return tea.Batch(
 		m.thinking.Init(),
 		tea.WindowSize(), // forces immediate size — same fix as chat.go
+		workspace.WatchAIRequestEvents(m.orch, 0, m.ctx),
 	)
 }
 
@@ -309,13 +310,12 @@ func (m *ProcessChatModel) handleQuery(msg components.QuerySubmitMsg) tea.Cmd {
 
 func (m *ProcessChatModel) handleAIEvent(msg components.AgentEventMsg) tea.Cmd {
 	if !m.aiRequests.Accepts(msg.RequestID) {
-		if id := m.aiRequests.ActiveID(); id != 0 { return workspace.WatchAIRequestEvents(m.orch, id, m.aiRequests.Context()) }
-		return nil
+		return workspace.WatchAIRequestEvents(m.orch, 0, m.ctx)
 	}
 	var cmd tea.Cmd
 	if agents.EventType(msg.Type) == agents.EventChunk { m.appendChunk(msg.Message) }
 	cmd = m.thinking.Update(msg)
-	return tea.Batch(cmd, workspace.WatchAIRequestEvents(m.orch, msg.RequestID, m.aiRequests.Context()))
+	return tea.Batch(cmd, workspace.WatchAIRequestEvents(m.orch, 0, m.ctx))
 }
 
 // ── layout ────────────────────────────────────────────────────────────────

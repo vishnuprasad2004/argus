@@ -87,6 +87,7 @@ func (c *Core) Init() tea.Cmd {
 	return tea.Batch(
 		c.Thinking.Init(),
 		tea.WindowSize(),
+		WatchAIRequestEvents(c.Orch, 0, c.Ctx),
 	)
 }
 
