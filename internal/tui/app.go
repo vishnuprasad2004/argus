@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"os"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/vishnuprasad2004/argus/agents"
 	"github.com/vishnuprasad2004/argus/internal/config"
+	k8s "github.com/vishnuprasad2004/argus/internal/collectors/kubernetes"
 	"github.com/vishnuprasad2004/argus/internal/tui/screens"
 )
 
@@ -14,6 +17,7 @@ const (
 	ScreenWelcome
 	ScreenSourceSelect
 	ScreenContainerSelect
+	ScreenKubernetesSelect
 	ScreenProcessSetup
 	ScreenProcessChat
 	ScreenFileSetup 
@@ -29,6 +33,7 @@ type RootModel struct {
 	welcome         screens.WelcomeModel
 	sourceSelect    screens.SourceSelectModel
 	containerSelect screens.ContainerSelectModel
+	kubernetesSelect screens.KubernetesSelectModel
 	processSetup    screens.ProcessSetupModel  // ← was missing
 	processChat     screens.ProcessChatModel
 	wizard screens.SetupWizardModel
@@ -38,6 +43,20 @@ type RootModel struct {
 
 	chat            screens.ChatModel
 	llm             *agents.GeminiClient
+	kubernetesDiscovery k8s.Discovery
+}
+
+// NewRootModelWithKubernetesDiscovery allows an application integration to
+// provide a real collector without coupling this frontend to its client.
+func NewRootModelWithKubernetesDiscovery(llm *agents.GeminiClient, discovery k8s.Discovery) RootModel {
+	m := NewRootModel(llm)
+	m.kubernetesDiscovery = discovery
+	return m
+}
+
+func (m RootModel) newSourceSelectModel() screens.SourceSelectModel {
+	preview := m.kubernetesDiscovery == nil && os.Getenv("ARGUS_K8S_PREVIEW") == "1"
+	return screens.NewSourceSelectModel(preview)
 }
 
 func NewRootModel(llm *agents.GeminiClient) RootModel {
@@ -84,6 +103,10 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
       newModel, cmd := m.fileChat.Update(msg)
       m.fileChat = newModel.(screens.FileChatModel)
       return m, cmd
+		case ScreenKubernetesSelect:
+			newModel, cmd := m.kubernetesSelect.Update(msg)
+			m.kubernetesSelect = newModel.(screens.KubernetesSelectModel)
+			return m, cmd
 		}
 		return m, nil
 
@@ -101,8 +124,17 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case screens.SwitchToSourceSelect:
 		m.screen = int(ScreenSourceSelect)
-		m.sourceSelect = screens.NewSourceSelectModel()
+		m.sourceSelect = m.newSourceSelectModel()
 		return m, m.sourceSelect.Init()
+
+	case screens.SwitchToKubernetesSelect:
+		discovery, preview := m.kubernetesDiscovery, false
+		if discovery == nil && os.Getenv("ARGUS_K8S_PREVIEW") == "1" {
+			discovery, preview = screens.NewKubernetesPreviewDiscovery(), true
+		}
+		m.screen = int(ScreenKubernetesSelect)
+		m.kubernetesSelect = screens.NewKubernetesSelectModel(discovery, preview)
+		return m, m.kubernetesSelect.Init()
 
 	case screens.SwitchToContainerSelect:
     switch msg.Source {
@@ -160,6 +192,11 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.containerSelect = newModel.(screens.ContainerSelectModel)
 		return m, cmd
 
+	case ScreenKubernetesSelect:
+		newModel, cmd := m.kubernetesSelect.Update(msg)
+		m.kubernetesSelect = newModel.(screens.KubernetesSelectModel)
+		return m, cmd
+
 	case ScreenProcessSetup:  // ← was missing
 		newModel, cmd := m.processSetup.Update(msg)
 		m.processSetup = newModel.(screens.ProcessSetupModel)
@@ -199,6 +236,8 @@ func (m RootModel) View() string {
 		return m.sourceSelect.View()
 	case ScreenContainerSelect:
 		return m.containerSelect.View()
+	case ScreenKubernetesSelect:
+		return m.kubernetesSelect.View()
 	case ScreenProcessSetup:  // ← was missing
 		return m.processSetup.View()
 	case ScreenProcessChat:

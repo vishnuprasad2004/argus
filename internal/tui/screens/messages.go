@@ -7,6 +7,8 @@ import (
 
 type SwitchToSourceSelect struct{}
 
+type SwitchToKubernetesSelect struct{}
+
 type SwitchToContainerSelect struct {
     Source string
 }

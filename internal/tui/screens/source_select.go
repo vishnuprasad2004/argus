@@ -12,7 +12,7 @@ type sourceOption struct {
 	label       string
 	description string
 	value       string // "docker", "process", "k8s"
-	available   bool   // k8s will be false until implemented
+	available   bool
 }
 
 type SourceSelectModel struct {
@@ -20,7 +20,11 @@ type SourceSelectModel struct {
 	cursor  int // which item is highlighted
 }
 
-func NewSourceSelectModel() SourceSelectModel {
+func NewSourceSelectModel(kubernetesPreview bool) SourceSelectModel {
+	kubernetesDescription := "Select a context, namespace, pod and container"
+	if kubernetesPreview {
+		kubernetesDescription = "Development preview — example resources only"
+	}
 	return SourceSelectModel{
 		cursor: 0,
 		options: []sourceOption{
@@ -38,9 +42,9 @@ func NewSourceSelectModel() SourceSelectModel {
 			},
 			{
 				label:       "Kubernetes Pod",
-				description: "Stream logs from a pod in your cluster (coming soon)",
+				description: kubernetesDescription,
 				value:       "k8s",
-				available:   false, // greyed out until implemented
+				available:   true,
 			},
 			{
 				label:       "Log File",
@@ -74,6 +78,9 @@ func (m SourceSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !selected.available {
 				return m, nil // do nothing for unavailable options
 			}
+			if selected.value == "k8s" {
+				return m, func() tea.Msg { return SwitchToKubernetesSelect{} }
+			}
 			// fire transition message up to root
 			return m, func() tea.Msg {
 				return SwitchToContainerSelect{Source: selected.value}
@@ -94,7 +101,7 @@ func (m SourceSelectModel) View() string {
 
 		if !opt.available {
 			// greyed out — not selectable
-			row = styles.Muted.Render(fmt.Sprintf("  %s  %s (coming soon)",
+			row = styles.Muted.Render(fmt.Sprintf("  %s  %s (unavailable)",
 				opt.label, opt.description))
 
 		} else if i == m.cursor {
