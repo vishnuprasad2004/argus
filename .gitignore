@@ -49,3 +49,5 @@ docs/performance-audit/**/go-cache/
 Thumbs.db
 
 *.py
+
+/docs

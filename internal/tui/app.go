@@ -55,7 +55,7 @@ func NewRootModelWithKubernetesDiscovery(llm *agents.GeminiClient, discovery k8s
 }
 
 func (m RootModel) newSourceSelectModel() screens.SourceSelectModel {
-	preview := m.kubernetesDiscovery == nil && os.Getenv("ARGUS_K8S_PREVIEW") == "1"
+	preview := os.Getenv("ARGUS_K8S_PREVIEW") == "1"
 	return screens.NewSourceSelectModel(preview)
 }
 
@@ -112,6 +112,9 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
+			if Screen(m.screen) == ScreenKubernetesSelect {
+				m.kubernetesSelect.CancelLoad()
+			}
 			return m, tea.Quit
 		}
 
@@ -128,12 +131,16 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.sourceSelect.Init()
 
 	case screens.SwitchToKubernetesSelect:
-		discovery, preview := m.kubernetesDiscovery, false
-		if discovery == nil && os.Getenv("ARGUS_K8S_PREVIEW") == "1" {
-			discovery, preview = screens.NewKubernetesPreviewDiscovery(), true
+		discovery, preview := m.kubernetesDiscovery, os.Getenv("ARGUS_K8S_PREVIEW") == "1"
+		if preview {
+			discovery = screens.NewKubernetesPreviewDiscovery()
 		}
 		m.screen = int(ScreenKubernetesSelect)
 		m.kubernetesSelect = screens.NewKubernetesSelectModel(discovery, preview)
+		if m.width > 0 && m.height > 0 {
+			sized, _ := m.kubernetesSelect.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+			m.kubernetesSelect = sized.(screens.KubernetesSelectModel)
+		}
 		return m, m.kubernetesSelect.Init()
 
 	case screens.SwitchToContainerSelect:

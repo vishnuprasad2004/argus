@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vishnuprasad2004/argus/agents"
 	"github.com/vishnuprasad2004/argus/internal/config"
+	k8s "github.com/vishnuprasad2004/argus/internal/collectors/kubernetes"
 	"github.com/vishnuprasad2004/argus/internal/tui"
 	"os"
 )
@@ -28,6 +29,7 @@ Analyze Docker containers, running processes, and Kubernetes pods.`,
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
+		kubernetesDiscovery := k8s.NewKubernetesCollector()
 		// try to load config — if missing key, wizard handles it
 		cfg, err := config.Load()
     if err != nil {
@@ -38,7 +40,7 @@ Analyze Docker containers, running processes, and Kubernetes pods.`,
 			}
 			// first run — launch wizard with nil llm, wizard will init it
 			p := tea.NewProgram(
-					tui.NewRootModel(nil),
+				tui.NewRootModelWithKubernetesDiscovery(nil, kubernetesDiscovery),
 					tea.WithAltScreen(),
 			)
 			_, err := p.Run()
@@ -55,7 +57,7 @@ Analyze Docker containers, running processes, and Kubernetes pods.`,
     }
 
 		p := tea.NewProgram(
-			tui.NewRootModel(llm),
+			tui.NewRootModelWithKubernetesDiscovery(llm, kubernetesDiscovery),
 			tea.WithAltScreen(),
 			tea.WithMouseCellMotion(),
 		)

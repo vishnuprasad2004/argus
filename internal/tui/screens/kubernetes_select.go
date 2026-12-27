@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	k8s "github.com/vishnuprasad2004/argus/internal/collectors/kubernetes"
 	"github.com/vishnuprasad2004/argus/internal/tui/styles"
 )
@@ -23,6 +25,7 @@ const (
 )
 
 type kubernetesResourcesMsg struct {
+	screenID   int
 	generation uint64
 	stage      kubernetesStage
 	contexts   []k8s.ContextInfo
@@ -35,6 +38,8 @@ type kubernetesResourcesMsg struct {
 // KubernetesSelectModel is a frontend-only resource selector. Discovery is
 // injected; the default application does not invent connected cluster data.
 type KubernetesSelectModel struct {
+	loadCtx    context.Context
+	cancelLoad context.CancelFunc
 	discovery  k8s.Discovery
 	preview    bool
 	stage      kubernetesStage
@@ -63,7 +68,9 @@ func NewKubernetesSelectModel(discovery k8s.Discovery, preview bool) KubernetesS
 	f.Prompt = "/ "
 	f.Placeholder = "filter resources"
 	f.CharLimit = 128
+	ctx, cancel := context.WithCancel(context.Background())
 	return KubernetesSelectModel{
+		loadCtx: ctx, cancelLoad: cancel,
 		discovery: discovery, preview: preview, stage: kubernetesContexts,
 		width: 80, height: 24, generation: 1, loading: true,
 		filter: f, spinner: sp,
@@ -77,21 +84,23 @@ func (m KubernetesSelectModel) Init() tea.Cmd {
 func (m KubernetesSelectModel) fetch() tea.Cmd {
 	gen, stage, discovery := m.generation, m.stage, m.discovery
 	selected := m.selected
+	ctx, screenID := m.loadCtx, m.spinner.ID()
 	return func() tea.Msg {
+		msg := kubernetesResourcesMsg{screenID: screenID, generation: gen, stage: stage}
 		if discovery == nil {
-			return kubernetesResourcesMsg{generation: gen, stage: stage, err: fmt.Errorf("Kubernetes discovery is not connected")}
+			msg.err = fmt.Errorf("Kubernetes discovery is not connected")
+			return msg
 		}
-		msg := kubernetesResourcesMsg{generation: gen, stage: stage}
 		var err error
 		switch stage {
 		case kubernetesContexts:
-			msg.contexts, err = discovery.ListContexts(context.Background())
+			msg.contexts, err = discovery.ListContexts(ctx)
 		case kubernetesNamespaces:
-			msg.namespaces, err = discovery.ListNamespaces(context.Background(), selected.Context.Name)
+			msg.namespaces, err = discovery.ListNamespaces(ctx, selected.Context.Name)
 		case kubernetesPods:
-			msg.pods, err = discovery.ListPods(context.Background(), selected.Context.Name, selected.Namespace.Name)
+			msg.pods, err = discovery.ListPods(ctx, selected.Context.Name, selected.Namespace.Name)
 		case kubernetesContainers:
-			msg.containers, err = discovery.ListContainers(context.Background(), selected.Context.Name, selected.Namespace.Name, selected.Pod.Name)
+			msg.containers, err = discovery.ListContainers(ctx, selected.Context.Name, selected.Namespace.Name, selected.Pod.Name)
 		}
 		msg.err = err
 		return msg
@@ -111,9 +120,10 @@ func (m KubernetesSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.keepCursorVisible()
 		return m, nil
 	case kubernetesResourcesMsg:
-		if msg.generation != m.generation || msg.stage != m.stage {
+		if !m.loading || msg.screenID != m.spinner.ID() || msg.generation != m.generation || msg.stage != m.stage {
 			return m, nil
 		}
+		m.CancelLoad()
 		m.loading, m.err, m.cursor, m.offset = false, msg.err, 0, 0
 		m.contexts, m.namespaces, m.pods, m.containers = msg.contexts, msg.namespaces, msg.pods, msg.containers
 		return m, nil
@@ -140,20 +150,17 @@ func (m KubernetesSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "esc" {
 			if m.stage == kubernetesContexts {
+				m.CancelLoad()
+				m.loading = false
 				return m, func() tea.Msg { return SwitchToSourceSelect{} }
 			}
 			m.stage--
-			m.generation++
-			m.loading, m.err, m.cursor, m.offset = m.stage != kubernetesConfirmation, nil, 0, 0
-			if m.stage == kubernetesConfirmation {
-				return m, nil
-			}
-			return m, tea.Batch(m.spinner.Tick, m.fetch())
+			m.filter.SetValue("")
+			return m.beginLoad()
 		}
 		if key == "f" && !m.loading && m.err == nil && m.stage != kubernetesConfirmation {
 			m.filtering = true
-			m.filter.Focus()
-			return m, textinput.Blink
+			return m, m.filter.Focus()
 		}
 		if key == "r" && m.stage != kubernetesConfirmation {
 			return m.beginLoad()
@@ -183,17 +190,34 @@ func (m KubernetesSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.beginLoad()
 		}
 	default:
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		return m, cmd
+		if m.filtering {
+			var cmd tea.Cmd
+			m.filter, cmd = m.filter.Update(msg)
+			return m, cmd
+		}
+		if m.loading {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
+		}
 	}
 	return m, nil
 }
 
 func (m KubernetesSelectModel) beginLoad() (tea.Model, tea.Cmd) {
+	m.CancelLoad()
+	m.loadCtx, m.cancelLoad = context.WithCancel(context.Background())
+	m.spinner = spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(styles.AgentTool))
 	m.generation++
 	m.loading, m.err, m.cursor, m.offset = true, nil, 0, 0
 	return m, tea.Batch(m.spinner.Tick, m.fetch())
+}
+
+// CancelLoad stops the outstanding discovery request when leaving the screen.
+func (m KubernetesSelectModel) CancelLoad() {
+	if m.cancelLoad != nil {
+		m.cancelLoad()
+	}
 }
 
 func (m *KubernetesSelectModel) selectCurrent() {
@@ -201,12 +225,21 @@ func (m *KubernetesSelectModel) selectCurrent() {
 	switch m.stage {
 	case kubernetesContexts:
 		m.selected.Context = m.contexts[index]
+		m.selected.Namespace = k8s.Namespace{}
+		m.selected.Pod = k8s.Pod{}
+		m.selected.Container = k8s.Container{}
+		m.namespaces, m.pods, m.containers = nil, nil, nil
 		m.stage = kubernetesNamespaces
 	case kubernetesNamespaces:
 		m.selected.Namespace = m.namespaces[index]
+		m.selected.Pod = k8s.Pod{}
+		m.selected.Container = k8s.Container{}
+		m.pods, m.containers = nil, nil
 		m.stage = kubernetesPods
 	case kubernetesPods:
 		m.selected.Pod = m.pods[index]
+		m.selected.Container = k8s.Container{}
+		m.containers = nil
 		m.stage = kubernetesContainers
 	case kubernetesContainers:
 		m.selected.Container = m.containers[index]
@@ -254,16 +287,16 @@ func (m KubernetesSelectModel) itemSearchText(i int) string {
 		return n.Name + " " + n.Status
 	case kubernetesPods:
 		p := m.pods[i]
-		return p.Name + " " + p.Status
+		return p.Name + " " + p.Phase + " " + p.Status
 	case kubernetesContainers:
 		c := m.containers[i]
-		return c.Name + " " + c.Image + " " + c.State
+		return c.Name + " " + c.Kind + " " + c.Image + " " + c.State
 	}
 	return ""
 }
 
 func (m *KubernetesSelectModel) keepCursorVisible() {
-	rows := max(1, m.height-9)
+	rows := m.visibleRows()
 	if m.cursor < m.offset {
 		m.offset = m.cursor
 	}
@@ -272,97 +305,226 @@ func (m *KubernetesSelectModel) keepCursorVisible() {
 	}
 }
 
-func (m KubernetesSelectModel) View() string {
-	var b strings.Builder
-	title := "Select Kubernetes Context"
-	switch m.stage {
-	case kubernetesNamespaces:
-		title = "Select Namespace"
-	case kubernetesPods:
-		title = "Select Pod"
-	case kubernetesContainers:
-		title = "Select Container"
-	case kubernetesConfirmation:
-		title = "Selected Kubernetes Target"
-	}
-	b.WriteString(styles.Title.Render(title))
+func (m KubernetesSelectModel) visibleRows() int {
+	reserved := 6 // title, progress, filter, count, table header and controls
 	if m.preview {
-		b.WriteString("  " + styles.LogWarn.Render("DEVELOPMENT PREVIEW — no cluster connection"))
+		reserved++
 	}
-	b.WriteByte('\n')
-	if m.stage != kubernetesContexts && m.stage != kubernetesConfirmation {
-		b.WriteString(styles.Muted.Render(fmt.Sprintf("Context: %s", m.selected.Context.Name)))
-		if m.stage >= kubernetesPods {
-			b.WriteString(styles.Muted.Render("  Namespace: " + m.selected.Namespace.Name))
-		}
-		if m.stage >= kubernetesContainers {
-			b.WriteString(styles.Muted.Render("  Pod: " + m.selected.Pod.Name))
-		}
-		b.WriteByte('\n')
-	}
-	if m.stage == kubernetesConfirmation {
-		b.WriteString(fmt.Sprintf("\nContext:   %s (%s)\nNamespace: %s\nPod:       %s — %s\nContainer: %s\nImage:     %s\nState:     %s\nReady:     %t\nRestarts:  %d\n",
-			m.selected.Context.Name, m.selected.Context.Cluster, m.selected.Namespace.Name,
-			m.selected.Pod.Name, m.selected.Pod.Status, m.selected.Container.Name,
-			m.selected.Container.Image, m.selected.Container.State, m.selected.Container.Ready, m.selected.Container.RestartCount))
-		return b.String()
-	}
-	if m.filtering {
-		b.WriteString(m.filter.View())
-	} else {
-		b.WriteString(styles.Muted.Render("↑/↓ or j/k navigate  enter select  f filter  r refresh  esc back"))
-	}
-	b.WriteString("\n\n")
-	if m.loading {
-		b.WriteString(m.spinner.View() + " Loading resources...\n")
-		return b.String()
-	}
-	if m.err != nil {
-		b.WriteString(styles.LogError.Render("✗ "+m.err.Error()) + "\n" + styles.Muted.Render("r retry  esc back") + "\n")
-		return b.String()
-	}
-	if m.itemCount() == 0 {
-		b.WriteString(styles.Muted.Render("No matching resources. Press f to change the filter.") + "\n")
-		return b.String()
-	}
-	indices := m.filteredIndices()
-	rows := max(1, m.height-9)
-	end := min(len(indices), m.offset+rows)
-	for row := m.offset; row < end; row++ {
-		b.WriteString(m.renderItem(indices[row], row == m.cursor) + "\n")
-	}
-	if end < len(indices) {
-		b.WriteString(styles.Muted.Render(fmt.Sprintf("… %d more", len(indices)-end)) + "\n")
-	}
-	return b.String()
+	return max(1, m.height-reserved)
 }
 
-func (m KubernetesSelectModel) renderItem(i int, active bool) string {
-	var text string
+func (m KubernetesSelectModel) View() string {
+	width := max(1, m.width)
+	titles := [...]string{"Select Kubernetes Context", "Select Namespace", "Select Pod", "Select Container", "Selected Kubernetes Target"}
+	stages := [...]string{"Context", "Namespace", "Pod", "Container", "Review"}
+	var lines []string
+	lines = append(lines, styles.Title.Render(titles[m.stage]))
+	if m.preview {
+		lines = append(lines, styles.LogWarn.Render("DEVELOPMENT PREVIEW — no cluster connection"))
+	}
+
+	progress := fmt.Sprintf("%d/5  %s", m.stage+1, stages[m.stage])
+	if width >= 58 {
+		steps := make([]string, len(stages))
+		for i, label := range stages {
+			switch {
+			case i < int(m.stage):
+				steps[i] = styles.AgentTool.Render("✓ " + label)
+			case i == int(m.stage):
+				steps[i] = styles.Title.Render(label)
+			default:
+				steps[i] = styles.Muted.Render(label)
+			}
+		}
+		progress = strings.Join(steps, "  ›  ")
+	}
+	lines = append(lines, progress)
+	target := m.selected
+	if m.stage == kubernetesConfirmation {
+		lines = append(lines,
+			"Context    "+target.Context.Name+" ("+target.Context.Cluster+")",
+			"Namespace  "+target.Namespace.Name,
+			"Pod        "+target.Pod.Name+" · "+target.Pod.Phase+" · "+target.Pod.Status,
+			"Container  "+target.Container.Name+" · "+target.Container.Kind,
+			"Image      "+target.Container.Image,
+			"State      "+target.Container.State,
+			fmt.Sprintf("Ready      %t   Restarts %d", target.Container.Ready, target.Container.RestartCount),
+			styles.Muted.Render("Esc back"),
+		)
+	} else {
+		filterLine := styles.Muted.Render("/ Filter resources")
+		if m.filtering {
+			filter := m.filter
+			filter.Width = max(1, width-3)
+			filterLine = filter.View()
+		} else if value := m.filter.Value(); value != "" {
+			filterLine = styles.AgentTool.Render("/ " + value)
+		} else if m.stage > kubernetesContexts {
+			path := target.Context.Name
+			if m.stage >= kubernetesPods {
+				path += " / " + target.Namespace.Name
+			}
+			if m.stage >= kubernetesContainers {
+				path += " / " + target.Pod.Name
+			}
+			filterLine = styles.AgentTool.Render(path)
+		}
+		lines = append(lines, filterLine)
+		controls := "↑↓ / j k Move   Enter Select   f Filter   r Refresh   Esc Back"
+		if width < 58 {
+			controls = "↑↓ Enter  f Filter  r  Esc"
+		}
+		if m.filtering {
+			controls = "Enter Apply filter   Esc Clear"
+		}
+		switch {
+		case m.loading:
+			lines = append(lines, m.spinner.View()+" Loading resources…")
+		case m.err != nil:
+			errorText := strings.Join(strings.Fields(ansi.Strip(m.err.Error())), " ")
+			for _, line := range strings.Split(ansi.Hardwrap(errorText, width, false), "\n") {
+				lines = append(lines, styles.LogError.Render(line))
+			}
+			controls = "r Retry   Esc Back"
+		default:
+			indices := m.filteredIndices()
+			if len(indices) == 0 {
+				message := "No resources found. Press r to refresh."
+				if strings.TrimSpace(m.filter.Value()) != "" {
+					message = "No matching resources. Press f to change the filter."
+				}
+				lines = append(lines, styles.Base.Render(message))
+			} else {
+				end := min(len(indices), m.offset+m.visibleRows())
+				lines = append(lines, styles.Muted.Render(fmt.Sprintf("%d–%d of %d", m.offset+1, end, len(indices))))
+				columns := m.tableColumns(width)
+				lines = append(lines, styles.AgentTool.Bold(true).Render(renderKubernetesRow(columns, nil, "  ")))
+				now := time.Now()
+				for row := m.offset; row < end; row++ {
+					cells := m.tableCells(indices[row], now)
+					if row == m.cursor {
+						line := renderKubernetesRow(columns, cells, styles.SelectorCursor)
+						lines = append(lines, styles.SelectorItemActive.Background(styles.ColorSurface).Render(line))
+					} else {
+						lines = append(lines, styles.Base.Render(renderKubernetesRow(columns, cells, "  ")))
+					}
+				}
+			}
+		}
+		lines = append(lines, styles.Muted.Render(controls))
+	}
+	// Keep the controls visible even when a long error or a short terminal
+	// leaves too little room for the full body.
+	budget := m.height
+	if len(lines) > budget && budget >= 2 {
+		lines[budget-1] = lines[len(lines)-1]
+		lines = lines[:budget]
+	}
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width, "…")
+	}
+	return strings.Join(lines, "\n")
+}
+
+type kubernetesColumn struct {
+	label string
+	width int
+}
+
+func (m KubernetesSelectModel) tableColumns(width int) []kubernetesColumn {
+	var columns []kubernetesColumn
+	switch m.stage {
+	case kubernetesContexts:
+		columns = []kubernetesColumn{{"Context", 16}, {"Current", 7}, {"Cluster", 18}, {"Namespace", 14}}
+	case kubernetesNamespaces:
+		columns = []kubernetesColumn{{"Namespace", 16}, {"Status", 22}, {"Age", 6}}
+	case kubernetesPods:
+		columns = []kubernetesColumn{{"Pod", 16}, {"Status", 19}, {"Ready", 5}, {"Restarts", 8}, {"Age", 6}, {"Phase", 10}, {"Namespace", 14}}
+	case kubernetesContainers:
+		columns = []kubernetesColumn{{"Container", 16}, {"State", 23}, {"Ready", 5}, {"Restarts", 8}, {"Kind", 10}, {"Image", 20}}
+	}
+	// Keep the resource name and most useful status columns on narrow terminals.
+	if width >= 24 && m.stage != kubernetesContexts {
+		columns[1].width = min(columns[1].width, (width-4)/2)
+		columns[0].width = min(columns[0].width, width-4-columns[1].width)
+	}
+	remaining := max(1, width-2)
+	count := 1
+	remaining -= columns[0].width
+	for count < len(columns) && remaining >= columns[count].width+2 {
+		remaining -= columns[count].width + 2
+		count++
+	}
+	columns = columns[:count]
+	if count == 6 && m.stage == kubernetesContainers {
+		// Images often need more space than container names.
+		columns[5].width += remaining / 2
+		remaining -= remaining / 2
+	}
+	columns[0].width += remaining
+	return columns
+}
+
+func (m KubernetesSelectModel) tableCells(i int, now time.Time) []string {
 	switch m.stage {
 	case kubernetesContexts:
 		c := m.contexts[i]
-		current := ""
+		current := "—"
 		if c.IsCurrent {
-			current = "  (current)"
+			current = "Yes"
 		}
-		text = fmt.Sprintf("%s  Cluster: %s%s", c.Name, c.Cluster, current)
+		return []string{c.Name, current, c.Cluster, c.Namespace}
 	case kubernetesNamespaces:
 		n := m.namespaces[i]
-		text = fmt.Sprintf("%s  Status: %s", n.Name, n.Status)
+		return []string{n.Name, n.Status, kubernetesAge(n.CreatedAt, now)}
 	case kubernetesPods:
 		p := m.pods[i]
-		text = fmt.Sprintf("%s  %s  Ready: %d  Restarts: %d", p.Name, p.Status, p.ReadyContainers, p.RestartCount)
+		return []string{p.Name, p.Status, fmt.Sprint(p.ReadyContainers), fmt.Sprint(p.RestartCount), kubernetesAge(p.CreatedAt, now), p.Phase, m.selected.Namespace.Name}
 	case kubernetesContainers:
 		c := m.containers[i]
-		text = fmt.Sprintf("%s  %s  %s  Ready: %t  Restarts: %d", c.Name, c.Image, c.State, c.Ready, c.RestartCount)
+		ready := "No"
+		if c.Ready {
+			ready = "Yes"
+		}
+		return []string{c.Name, c.State, ready, fmt.Sprint(c.RestartCount), c.Kind, c.Image}
 	}
-	maxWidth := max(1, m.width-4)
-	if len([]rune(text)) > maxWidth {
-		text = string([]rune(text)[:max(1, maxWidth-1)]) + "…"
+	return nil
+}
+
+func kubernetesAge(created, now time.Time) string {
+	if created.IsZero() {
+		return "—"
 	}
-	if active {
-		return styles.AgentTool.Render(styles.SelectorCursor) + styles.SelectorItemActive.Render(text)
+	age := max(0, now.Sub(created))
+	switch {
+	case age >= 24*time.Hour:
+		return fmt.Sprintf("%dd", age/(24*time.Hour))
+	case age >= time.Hour:
+		return fmt.Sprintf("%dh", age/time.Hour)
+	case age >= time.Minute:
+		return fmt.Sprintf("%dm", age/time.Minute)
+	default:
+		return fmt.Sprintf("%ds", age/time.Second)
 	}
-	return "  " + styles.SelectorItem.Render(text)
+}
+
+func renderKubernetesRow(columns []kubernetesColumn, cells []string, prefix string) string {
+	var row strings.Builder
+	row.WriteString(prefix)
+	for i, column := range columns {
+		value := column.label
+		if cells != nil {
+			value = strings.Join(strings.Fields(ansi.Strip(cells[i])), " ")
+			if value == "" {
+				value = "—"
+			}
+		}
+		value = ansi.Truncate(value, column.width, "…")
+		row.WriteString(value)
+		row.WriteString(strings.Repeat(" ", column.width-ansi.StringWidth(value)))
+		if i+1 < len(columns) {
+			row.WriteString("  ")
+		}
+	}
+	return row.String()
 }

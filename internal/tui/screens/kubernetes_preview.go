@@ -19,8 +19,8 @@ func (KubernetesPreviewDiscovery) ListNamespaces(context.Context, string) ([]k8s
 	return []k8s.Namespace{{Name: "default", Status: "Active"}, {Name: "payments", Status: "Active"}}, nil
 }
 func (KubernetesPreviewDiscovery) ListPods(context.Context, string, string) ([]k8s.Pod, error) {
-	return []k8s.Pod{{Name: "payments-api-preview", Status: "Running", ReadyContainers: 2, RestartCount: 1}, {Name: "payments-worker-preview", Status: "Pending", ReadyContainers: 0, RestartCount: 0}}, nil
+	return []k8s.Pod{{Name: "payments-api-preview", Phase: "Running", Status: "Running", ReadyContainers: 2, RestartCount: 1}, {Name: "payments-worker-preview", Phase: "Pending", Status: "Pending"}}, nil
 }
 func (KubernetesPreviewDiscovery) ListContainers(context.Context, string, string, string) ([]k8s.Container, error) {
-	return []k8s.Container{{Name: "api", Image: "example.invalid/payments-api:preview", State: "Running", Ready: true, RestartCount: 1}, {Name: "sidecar", Image: "example.invalid/sidecar:preview", State: "Running", Ready: true, RestartCount: 0}}, nil
+	return []k8s.Container{{Name: "api", Kind: "Container", Image: "example.invalid/payments-api:preview", State: "Running", Ready: true, RestartCount: 1}, {Name: "sidecar", Kind: "Container", Image: "example.invalid/sidecar:preview", State: "Running", Ready: true}}, nil
 }
