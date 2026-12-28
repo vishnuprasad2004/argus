@@ -129,6 +129,10 @@ func (m KubernetesSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		key := msg.String()
+		if key == "enter" && m.stage == kubernetesConfirmation && !m.preview {
+			target := m.selected
+			return m, func() tea.Msg { return SwitchToKubernetesWorkspace{Target: target} }
+		}
 		if m.filtering {
 			switch key {
 			case "esc":
@@ -343,14 +347,18 @@ func (m KubernetesSelectModel) View() string {
 	if m.stage == kubernetesConfirmation {
 		lines = append(lines,
 			"Context    "+target.Context.Name+" ("+target.Context.Cluster+")",
-			"Namespace  "+target.Namespace.Name,
-			"Pod        "+target.Pod.Name+" · "+target.Pod.Phase+" · "+target.Pod.Status,
+			"Namespace  "+target.Namespace.Name+statusLabel(target.Namespace.Status, namespaceStatusDot(target.Namespace.Status)),
+			"Pod        "+target.Pod.Name+" · "+target.Pod.Phase+statusLabel(target.Pod.Status, runtimeStatusDot(target.Pod.Status)),
 			"Container  "+target.Container.Name+" · "+target.Container.Kind,
 			"Image      "+target.Container.Image,
-			"State      "+target.Container.State,
+			"State      "+runtimeStatusDot(target.Container.State)+target.Container.State,
 			fmt.Sprintf("Ready      %t   Restarts %d", target.Container.Ready, target.Container.RestartCount),
-			styles.Muted.Render("Esc back"),
 		)
+		controls := "Enter investigate   Esc back"
+		if m.preview {
+			controls = "Esc back   Live logs require a real Kubernetes target"
+		}
+		lines = append(lines, styles.Muted.Render(controls))
 	} else {
 		filterLine := styles.Muted.Render("/ Filter resources")
 		if m.filtering {
@@ -398,15 +406,16 @@ func (m KubernetesSelectModel) View() string {
 				end := min(len(indices), m.offset+m.visibleRows())
 				lines = append(lines, styles.Muted.Render(fmt.Sprintf("%d–%d of %d", m.offset+1, end, len(indices))))
 				columns := m.tableColumns(width)
-				lines = append(lines, styles.AgentTool.Bold(true).Render(renderKubernetesRow(columns, nil, "  ")))
+				lines = append(lines, styles.AgentTool.Bold(true).Render(renderSelectorRow(columns, nil, "  ", "")))
 				now := time.Now()
 				for row := m.offset; row < end; row++ {
 					cells := m.tableCells(indices[row], now)
+					dot := m.tableStatusDot(indices[row])
 					if row == m.cursor {
-						line := renderKubernetesRow(columns, cells, styles.SelectorCursor)
+						line := renderSelectorRow(columns, cells, styles.SelectorCursor, dot)
 						lines = append(lines, styles.SelectorItemActive.Background(styles.ColorSurface).Render(line))
 					} else {
-						lines = append(lines, styles.Base.Render(renderKubernetesRow(columns, cells, "  ")))
+						lines = append(lines, styles.Base.Render(renderSelectorRow(columns, cells, "  ", dot)))
 					}
 				}
 			}
@@ -426,43 +435,19 @@ func (m KubernetesSelectModel) View() string {
 	return strings.Join(lines, "\n")
 }
 
-type kubernetesColumn struct {
-	label string
-	width int
-}
-
-func (m KubernetesSelectModel) tableColumns(width int) []kubernetesColumn {
-	var columns []kubernetesColumn
+func (m KubernetesSelectModel) tableColumns(width int) []selectorColumn {
+	var columns []selectorColumn
 	switch m.stage {
 	case kubernetesContexts:
-		columns = []kubernetesColumn{{"Context", 16}, {"Current", 7}, {"Cluster", 18}, {"Namespace", 14}}
+		columns = []selectorColumn{{"Context", 16}, {"Current", 7}, {"Cluster", 18}, {"Namespace", 14}}
 	case kubernetesNamespaces:
-		columns = []kubernetesColumn{{"Namespace", 16}, {"Status", 22}, {"Age", 6}}
+		columns = []selectorColumn{{"Namespace", 16}, {"Status", 22}, {"Age", 6}}
 	case kubernetesPods:
-		columns = []kubernetesColumn{{"Pod", 16}, {"Status", 19}, {"Ready", 5}, {"Restarts", 8}, {"Age", 6}, {"Phase", 10}, {"Namespace", 14}}
+		columns = []selectorColumn{{"Pod", 16}, {"Status", 19}, {"Ready", 5}, {"Restarts", 8}, {"Age", 6}, {"Phase", 10}, {"Namespace", 14}}
 	case kubernetesContainers:
-		columns = []kubernetesColumn{{"Container", 16}, {"State", 23}, {"Ready", 5}, {"Restarts", 8}, {"Kind", 10}, {"Image", 20}}
+		columns = []selectorColumn{{"Container", 16}, {"State", 23}, {"Ready", 5}, {"Restarts", 8}, {"Kind", 10}, {"Image", 20}}
 	}
-	// Keep the resource name and most useful status columns on narrow terminals.
-	if width >= 24 && m.stage != kubernetesContexts {
-		columns[1].width = min(columns[1].width, (width-4)/2)
-		columns[0].width = min(columns[0].width, width-4-columns[1].width)
-	}
-	remaining := max(1, width-2)
-	count := 1
-	remaining -= columns[0].width
-	for count < len(columns) && remaining >= columns[count].width+2 {
-		remaining -= columns[count].width + 2
-		count++
-	}
-	columns = columns[:count]
-	if count == 6 && m.stage == kubernetesContainers {
-		// Images often need more space than container names.
-		columns[5].width += remaining / 2
-		remaining -= remaining / 2
-	}
-	columns[0].width += remaining
-	return columns
+	return fitSelectorColumns(columns, width)
 }
 
 func (m KubernetesSelectModel) tableCells(i int, now time.Time) []string {
@@ -508,23 +493,41 @@ func kubernetesAge(created, now time.Time) string {
 	}
 }
 
-func renderKubernetesRow(columns []kubernetesColumn, cells []string, prefix string) string {
-	var row strings.Builder
-	row.WriteString(prefix)
-	for i, column := range columns {
-		value := column.label
-		if cells != nil {
-			value = strings.Join(strings.Fields(ansi.Strip(cells[i])), " ")
-			if value == "" {
-				value = "—"
-			}
+func (m KubernetesSelectModel) tableStatusDot(i int) string {
+	switch m.stage {
+	case kubernetesContexts:
+		// Current describes kubeconfig selection, not cluster health.
+		if m.contexts[i].IsCurrent {
+			return styles.StatusDot(true)
 		}
-		value = ansi.Truncate(value, column.width, "…")
-		row.WriteString(value)
-		row.WriteString(strings.Repeat(" ", column.width-ansi.StringWidth(value)))
-		if i+1 < len(columns) {
-			row.WriteString("  ")
-		}
+	case kubernetesNamespaces:
+		return namespaceStatusDot(m.namespaces[i].Status)
+	case kubernetesPods:
+		return runtimeStatusDot(m.pods[i].Status)
+	case kubernetesContainers:
+		return runtimeStatusDot(m.containers[i].State)
 	}
-	return row.String()
+	return ""
+}
+
+func namespaceStatusDot(status string) string {
+	switch status {
+	case "Active", "Inactive", "Terminating":
+		return styles.StatusDot(status == "Active") + " "
+	}
+	return ""
+}
+
+func runtimeStatusDot(status string) string {
+	if status == "" || strings.HasPrefix(status, "Unknown") {
+		return ""
+	}
+	return styles.StatusDot(status == "Running") + " "
+}
+
+func statusLabel(status, dot string) string {
+	if status == "" {
+		return ""
+	}
+	return " · " + dot + status
 }

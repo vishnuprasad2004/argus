@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/vishnuprasad2004/argus/internal/tui/layout"
 	"github.com/vishnuprasad2004/argus/internal/tui/styles"
 )
@@ -20,10 +21,6 @@ func (c *Core) RenderView(header string) string {
 	queryStr := "\n" + c.QueryBar.View() + "\n"
 	footer := c.renderFooter()
 
-	contentWidth := c.Width - 4
-	if c.Dims.IsWide() {
-		contentWidth = c.Dims.InsightsPaneWidth - 4
-	}
 	insightsPadding := lipgloss.NewStyle().PaddingLeft(1)
 
 	// insights content — constrained to contentWidth
@@ -40,47 +37,51 @@ func (c *Core) RenderView(header string) string {
 		insightsContent = metricsStr + insightsPadding.Render(c.AnswerVP.View())
 	}
 	if thinkingStr != "" {
-		insightsContent += "\n" + lipgloss.NewStyle().
-			Width(contentWidth).
-			Render(thinkingStr)
+		lines := strings.Split(thinkingStr, "\n")
+		insightsContent += "\n" + strings.Join(lines[max(0, len(lines)-c.thinkingRows()):], "\n")
 	}
 
 	var b strings.Builder
 	b.WriteString(header)
 
 	if c.Dims.IsWide() {
-		logBorder := styles.HRuleStr(c.Dims.LogPaneWidth)
-		if c.FocusedPanel == 0 {
-			logBorder = styles.Brand.Render(strings.Repeat("─", c.Dims.LogPaneWidth))
-		}
-		insBorder := styles.HRuleStr(c.Dims.InsightsPaneWidth)
-		if c.FocusedPanel == 1 {
-			insBorder = styles.Brand.Render(strings.Repeat("─", c.Dims.InsightsPaneWidth))
-		}
-
-		left := logBorder + "\n" + c.LogViewer.View()
-		right := insBorder + "\n" + insightsContent
-		divider := layout.Divider(c.Dims.LogPaneHeight + 1)
-		panes := layout.JoinPanes(left, divider, right)
-
-		b.WriteString(panes)
+		left := RenderPane(c.LogViewer.View(), c.Dims.LogPaneWidth, c.Dims.LogPaneHeight+1, c.FocusedPanel == 0)
+		right := RenderPane(insightsContent, c.Dims.InsightsPaneWidth, c.Dims.InsightsPaneHeight+1, c.FocusedPanel == 1)
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right))
 		b.WriteString("\n")
 	} else {
 		b.WriteString(layout.TabBar(c.Dims.PaneWidth, c.FocusedPanel))
 		b.WriteString("\n")
+		content := insightsContent
 		if c.FocusedPanel == 0 {
-			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)));b.WriteString("\n")
-			b.WriteString(c.LogViewer.View())
-		} else {
-			b.WriteString(styles.Brand.Render(strings.Repeat("─", c.Width)));b.WriteString("\n")
-			b.WriteString(insightsContent)
+			content = c.LogViewer.View()
 		}
+		b.WriteString(RenderPane(content, c.Dims.PaneWidth, c.Dims.PaneHeight+1, true))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(queryStr)
 	b.WriteString(footer)
 	return b.String()
+}
+
+// RenderPane reserves the same space for focused and unfocused panes.
+func RenderPane(content string, width, height int, focused bool) string {
+	if width < 3 {
+		return content
+	}
+	color := styles.ColorSubtle
+	if focused {
+		color = styles.ColorPrimary
+	}
+	lines := strings.Split(content, "\n")
+	lines = lines[:min(len(lines), height)]
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width-2, "…")
+	}
+	return lipgloss.NewStyle().Width(width - 2).Height(height).
+		Border(lipgloss.RoundedBorder()).BorderForeground(color).
+		Render(strings.Join(lines, "\n"))
 }
 
 func (c *Core) renderFooter() string {

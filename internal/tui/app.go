@@ -23,6 +23,7 @@ const (
 	ScreenFileSetup 
   ScreenFileChat
 	ScreenChat
+	ScreenKubernetesWorkspace
 )
 
 type RootModel struct {
@@ -34,6 +35,7 @@ type RootModel struct {
 	sourceSelect    screens.SourceSelectModel
 	containerSelect screens.ContainerSelectModel
 	kubernetesSelect screens.KubernetesSelectModel
+	kubernetesWorkspace screens.KubernetesWorkspaceModel
 	processSetup    screens.ProcessSetupModel  // ← was missing
 	processChat     screens.ProcessChatModel
 	wizard screens.SetupWizardModel
@@ -91,6 +93,14 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		// forward resize to whichever screen is active
 		switch Screen(m.screen) {
+		case ScreenProcessSetup:
+			updated, cmd := m.processSetup.Update(msg)
+			m.processSetup = updated.(screens.ProcessSetupModel)
+			return m, cmd
+		case ScreenContainerSelect:
+			updated, cmd := m.containerSelect.Update(msg)
+			m.containerSelect = updated.(screens.ContainerSelectModel)
+			return m, cmd
 		case ScreenChat:
 			newModel, cmd := m.chat.Update(msg)
 			m.chat = newModel.(screens.ChatModel)
@@ -107,11 +117,19 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			newModel, cmd := m.kubernetesSelect.Update(msg)
 			m.kubernetesSelect = newModel.(screens.KubernetesSelectModel)
 			return m, cmd
+		case ScreenKubernetesWorkspace:
+			return m.updateKubernetesWorkspace(msg)
 		}
 		return m, nil
 
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
+			if Screen(m.screen) == ScreenFileChat || Screen(m.screen) == ScreenProcessChat {
+				break // let the active workspace cancel the request or close itself
+			}
+			if Screen(m.screen) == ScreenKubernetesWorkspace {
+				return m.updateKubernetesWorkspace(msg)
+			}
 			if Screen(m.screen) == ScreenKubernetesSelect {
 				m.kubernetesSelect.CancelLoad()
 			}
@@ -143,11 +161,47 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.kubernetesSelect.Init()
 
+	case screens.SwitchToKubernetesWorkspace:
+		if Screen(m.screen) != ScreenKubernetesSelect {
+			return m, nil
+		}
+		source, ok := m.kubernetesDiscovery.(screens.KubernetesLogSource)
+		if !ok {
+			return m, nil
+		}
+		m.kubernetesSelect.CancelLoad()
+		m.screen = int(ScreenKubernetesWorkspace)
+		m.kubernetesWorkspace = screens.NewKubernetesWorkspaceModel(msg.Target, source, m.llm)
+		init := m.kubernetesWorkspace.Init()
+		if m.width > 0 && m.height > 0 {
+			sized, start := m.kubernetesWorkspace.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+			m.kubernetesWorkspace = sized.(screens.KubernetesWorkspaceModel)
+			return m, tea.Batch(init, start)
+		}
+		return m, init
+
+	case screens.BackToKubernetesTarget:
+		if Screen(m.screen) != ScreenKubernetesWorkspace {
+			return m, nil
+		}
+		m.kubernetesWorkspace.Close()
+		m.kubernetesWorkspace = screens.KubernetesWorkspaceModel{}
+		m.screen = int(ScreenKubernetesSelect)
+		if m.width > 0 && m.height > 0 {
+			sized, _ := m.kubernetesSelect.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+			m.kubernetesSelect = sized.(screens.KubernetesSelectModel)
+		}
+		return m, nil
+
 	case screens.SwitchToContainerSelect:
     switch msg.Source {
     case "process":
         m.screen = int(ScreenProcessSetup)
         m.processSetup = screens.NewProcessSetupModel()
+        if m.width > 0 && m.height > 0 {
+            sized, _ := m.processSetup.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+            m.processSetup = sized.(screens.ProcessSetupModel)
+        }
         return m, m.processSetup.Init()
     case "file":           // ← new
         m.screen = int(ScreenFileSetup)
@@ -156,6 +210,10 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
     default:
         m.screen = int(ScreenContainerSelect)
         m.containerSelect = screens.NewContainerSelectModel(msg.Source)
+        if m.width > 0 && m.height > 0 {
+            sized, _ := m.containerSelect.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+            m.containerSelect = sized.(screens.ContainerSelectModel)
+        }
         return m, m.containerSelect.Init()
     }
 
@@ -203,6 +261,8 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		newModel, cmd := m.kubernetesSelect.Update(msg)
 		m.kubernetesSelect = newModel.(screens.KubernetesSelectModel)
 		return m, cmd
+	case ScreenKubernetesWorkspace:
+		return m.updateKubernetesWorkspace(msg)
 
 	case ScreenProcessSetup:  // ← was missing
 		newModel, cmd := m.processSetup.Update(msg)
@@ -233,6 +293,12 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m RootModel) updateKubernetesWorkspace(msg tea.Msg) (tea.Model, tea.Cmd) {
+	updated, cmd := m.kubernetesWorkspace.Update(msg)
+	m.kubernetesWorkspace = updated.(screens.KubernetesWorkspaceModel)
+	return m, cmd
+}
+
 func (m RootModel) View() string {
 	switch Screen(m.screen) {
 	case ScreenWizard:
@@ -245,6 +311,8 @@ func (m RootModel) View() string {
 		return m.containerSelect.View()
 	case ScreenKubernetesSelect:
 		return m.kubernetesSelect.View()
+	case ScreenKubernetesWorkspace:
+		return m.kubernetesWorkspace.View()
 	case ScreenProcessSetup:  // ← was missing
 		return m.processSetup.View()
 	case ScreenProcessChat:

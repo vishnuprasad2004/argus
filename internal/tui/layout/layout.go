@@ -54,8 +54,8 @@ func Compute(width, height int) Dims {
         d.Mode = ModeWide
         d.TabBarHeight = 0
 
-        // The viewport sits below a pane rule and above a one-row log status.
-        paneHeight := height - d.HeaderHeight - d.FooterHeight - d.QueryHeight - 2
+        // Two border rows and one log status row surround the viewport.
+        paneHeight := height - d.HeaderHeight - d.FooterHeight - d.QueryHeight - 3
         if paneHeight < 1 {
             paneHeight = 1
         }
@@ -72,9 +72,7 @@ func Compute(width, height int) Dims {
         d.Mode        = ModeNarrow
         d.TabBarHeight = 1
 
-        // Narrow mode also reserves the tab bar; both pane modes need a rule
-        // and one log-status row outside the viewport itself.
-        paneHeight := height - d.HeaderHeight - d.TabBarHeight - d.FooterHeight - d.QueryHeight - 2
+        paneHeight := height - d.HeaderHeight - d.TabBarHeight - d.FooterHeight - d.QueryHeight - 3
         if paneHeight < 1 {
             paneHeight = 1
         }

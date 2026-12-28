@@ -1,9 +1,10 @@
 package docker
 
 import (
+	"github.com/vishnuprasad2004/argus/internal/types"
+	"github.com/vishnuprasad2004/argus/pipeline"
 	"strings"
 	"time"
-	"github.com/vishnuprasad2004/argus/internal/types"
 )
 
 // parseDockerLine turns one raw docker log line into a clean LogEntry
@@ -32,37 +33,10 @@ func parseDockerLine(raw string, target ContainerTarget) types.LogEntry {
 		}
 	}
 
-	// Strategy 2: detect level from common unstructured patterns
-	upper := strings.ToUpper(raw)
-	switch {
-	case strings.Contains(upper, "FATAL") ||
-		strings.Contains(upper, "PANIC") ||
-		strings.Contains(upper, "NPM ERROR") || // npm error lines
-		strings.Contains(upper, "UNHANDLEDREJECTION"):
-		entry.Level = "ERROR"
-
-	case strings.Contains(upper, "ERROR") ||
-		strings.Contains(upper, "ERR!") || // node style
-		strings.Contains(upper, "EXCEPTION") ||
-		strings.Contains(upper, "SIGNAL SIGTERM"): // process killed
-		entry.Level = "ERROR"
-
-	case strings.Contains(upper, "WARN") ||
-		strings.Contains(upper, "WARNING") ||
-		strings.Contains(upper, "DEPRECATED"):
-		entry.Level = "WARN"
-
-	case strings.Contains(upper, "DEBUG") ||
-		strings.Contains(upper, "VERBOSE"):
-		entry.Level = "DEBUG"
-	}
-
-	// Strategy 3: stack trace lines — keep as ERROR, group them
-	// lines starting with "at " are JS/Java stack frames
-	if strings.HasPrefix(strings.TrimSpace(raw), "at ") {
-		entry.Level = "ERROR" // stack trace = belongs to an error
+	var stackTrace bool
+	entry.Level, stackTrace = pipeline.LogSeverity(raw)
+	if stackTrace {
 		entry.Metadata["is_stack_trace"] = "true"
 	}
-
 	return entry
 }

@@ -177,6 +177,7 @@ func (c *Core) HandleQuery(
 	msg components.QuerySubmitMsg,
 	logs []types.LogEntry,
 	onPreset func(string) (tea.Cmd, bool), // returns cmd + handled bool
+	sourceNames ...string,
 ) tea.Cmd {
 	if c.AIRequests.ActiveID() != 0 {
 		return nil
@@ -228,7 +229,7 @@ func (c *Core) HandleQuery(
 		}
 	}
 
-	return c.StartAIRequest(msg.Input, logs)
+	return c.StartAIRequest(msg.Input, logs, sourceNames...)
 }
 
 func (c *Core) StartAIRequest(query string, logs []types.LogEntry, sourceNames ...string) tea.Cmd {
@@ -313,6 +314,7 @@ func (c *Core) HandleAgentEvent(msg components.AgentEventMsg) tea.Cmd {
 	if !c.AIRequests.Accepts(msg.RequestID) {
 		return c.WatchOrchestratorEvents(0, c.Ctx)
 	}
+	defer c.resizeAnswerViewport()
 	var thinkCmd tea.Cmd
 	switch agents.EventType(msg.Type) {
 	case agents.EventChunk:
@@ -334,6 +336,7 @@ func (c *Core) HandleAIRequestCompletion(msg AIRequestCompletionMsg) bool {
 	}
 	c.QueryBar.Enable()
 	c.Thinking.Update(components.AgentEventMsg{Type: agents.EventAnswer})
+	c.resizeAnswerViewport()
 	if msg.Result != "" {
 		rendered := styles.RenderMarkdown(msg.Result, c.answerRenderWidth())
 		answer := styles.AgentAnswer.Render("◆ Argus") + "\n" + rendered

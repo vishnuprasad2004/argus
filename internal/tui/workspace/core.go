@@ -99,7 +99,7 @@ func (c *Core) Relayout() {
 	if c.Dims.IsWide() {
 		logW := c.Dims.LogPaneWidth - 2
 		logH := c.Dims.LogPaneHeight
-		insW := c.Dims.InsightsPaneWidth - 2
+		insW := max(1, c.Dims.InsightsPaneWidth-3) // border and one-cell padding
 		insH := c.Dims.InsightsPaneHeight
 
 		if c.LogViewer == nil {
@@ -128,10 +128,10 @@ func (c *Core) Relayout() {
 		}
 
 		if !c.AnswerReady {
-			c.AnswerVP = viewport.New(paneW, paneH)
+			c.AnswerVP = viewport.New(max(1, paneW-1), paneH)
 			c.AnswerReady = true
 		} else {
-			c.AnswerVP.Width = paneW
+			c.AnswerVP.Width = max(1, paneW-1)
 			c.AnswerVP.Height = paneH
 		}
 		c.resizeAnswerViewport()
@@ -169,5 +169,26 @@ func (c *Core) resizeAnswerViewport() {
 		metricsRows := strings.Count(c.MetricsPanel.View(), "\n") + 1
 		paneHeight -= metricsRows
 	}
-	c.AnswerVP.Height = max(1, paneHeight)
+	follow := c.AnswerVP.AtBottom()
+	c.AnswerVP.Height = max(1, paneHeight-c.thinkingRows())
+	if follow {
+		c.AnswerVP.GotoBottom()
+	} else {
+		c.AnswerVP.SetYOffset(c.AnswerVP.YOffset)
+	}
+}
+
+func (c *Core) thinkingRows() int {
+	content := c.Thinking.View()
+	if content == "" {
+		return 0
+	}
+	height := c.Dims.PaneHeight
+	if c.Dims.IsWide() {
+		height = c.Dims.InsightsPaneHeight
+	}
+	if c.ShowMetrics {
+		height -= strings.Count(c.MetricsPanel.View(), "\n") + 1
+	}
+	return min(max(0, height), strings.Count(content, "\n")+1)
 }
