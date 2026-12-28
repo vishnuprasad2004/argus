@@ -1,84 +1,97 @@
 package screens
 
 import (
-    "strings"
+	"os"
+	"strings"
 
-    "github.com/charmbracelet/bubbles/textinput"
-    tea "github.com/charmbracelet/bubbletea"
-    "github.com/vishnuprasad2004/argus/internal/tui/styles"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/vishnuprasad2004/argus/internal/tui/styles"
 )
 
-// SwitchToProcessChat — fires when user submits a command to run
+// SwitchToProcessChat opens the workspace for the submitted command.
 type SwitchToProcessChat struct {
-    Command string
+	Command string
 }
 
 type ProcessSetupModel struct {
-    input textinput.Model
-    err   string
+	input         textinput.Model
+	err           string
+	dir           string
+	width, height int
 }
 
 func NewProcessSetupModel() ProcessSetupModel {
-    ti := textinput.New()
-    ti.Placeholder = "npm run dev"
-    ti.Focus()
-    ti.PromptStyle      = styles.Brand
-    ti.TextStyle        = styles.Base
-    ti.PlaceholderStyle = styles.Muted
-    ti.Prompt           = "❯ "
-    ti.CharLimit        = 200
-    ti.Width            = 60
+	input := textinput.New()
+	input.Placeholder = "e.g. go run ."
+	input.Prompt = styles.SelectorCursor
+	input.PromptStyle = styles.Brand
+	input.TextStyle = styles.Base
+	input.PlaceholderStyle = styles.Muted
+	input.CharLimit = 200
+	input.Width = 76
+	input.Focus()
 
-    return ProcessSetupModel{input: ti}
+	dir, _ := os.Getwd()
+	return ProcessSetupModel{input: input, dir: dir, width: 80, height: 24}
 }
 
-func (m ProcessSetupModel) Init() tea.Cmd {
-    return textinput.Blink
-}
+func (m ProcessSetupModel) Init() tea.Cmd { return textinput.Blink }
 
 func (m ProcessSetupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-    switch msg := msg.(type) {
-    case tea.KeyMsg:
-        switch msg.String() {
-        case "enter":
-            cmd := strings.TrimSpace(m.input.Value())
-            if cmd == "" {
-                m.err = "please enter a command"
-                return m, nil
-            }
-            return m, func() tea.Msg {
-                return SwitchToProcessChat{Command: cmd}
-            }
-        case "esc":
-            return m, func() tea.Msg { return SwitchToSourceSelect{} }
-        }
-    }
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = max(1, msg.Width), max(1, msg.Height)
+		m.input.Width = max(1, m.width-4)
+		return m, nil
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "esc":
+			return m, func() tea.Msg { return SwitchToSourceSelect{} }
+		case "enter":
+			command := strings.TrimSpace(m.input.Value())
+			if command == "" {
+				m.err = "Enter a command to continue."
+				return m, nil
+			}
+			return m, func() tea.Msg { return SwitchToProcessChat{Command: command} }
+		}
+	}
 
-    var cmd tea.Cmd
-    m.input, cmd = m.input.Update(msg)
-    return m, cmd
+	value := m.input.Value()
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	if m.input.Value() != value {
+		m.err = ""
+	}
+	return m, cmd
 }
 
 func (m ProcessSetupModel) View() string {
-    var b strings.Builder
+	var lines []string
+	if m.height >= 5 {
+		lines = append(lines, styles.Title.Render("Run a process"))
+		if m.dir != "" && m.height >= 7 {
+			dir := strings.Join(strings.Fields(ansi.Strip(m.dir)), " ")
+			lines = append(lines, styles.Muted.Render("Working directory  "+dir), "")
+		}
+		lines = append(lines, styles.AgentTool.Render("Command"))
+	}
+	field := m.input.View()
+	if m.width >= 5 {
+		field = styles.InputBar.Render(field)
+	}
+	lines = append(lines, field)
 
-    b.WriteString("\n")
-    b.WriteString(styles.HRuleStr(60) + "\n")
-    b.WriteString("\n")
-    b.WriteString("  " + styles.Title.Render("Run a process") + "\n\n")
-    b.WriteString("  " + styles.Muted.Render(
-        "Argus will run your command and capture all output.\n"+
-        "  Make sure you're in your project directory.\n") + "\n")
-    b.WriteString(styles.HRuleStr(60) + "\n\n")
-    b.WriteString("  " + styles.Muted.Render("Command") + "\n")
-    b.WriteString("  " + m.input.View() + "\n\n")
+	if m.err != "" {
+		lines = append(lines, styles.LogError.Render(m.err))
+	}
 
-    if m.err != "" {
-        b.WriteString("  " + styles.LogError.Render("✗ "+m.err) + "\n")
-    }
-
-    b.WriteString(styles.HRuleStr(60) + "\n")
-    b.WriteString("  " + styles.Muted.Render("enter run   esc back") + "\n")
-
-    return b.String()
+	lines = append(lines, styles.Muted.Render("Enter Run   Esc Back"))
+	lines = lines[:min(m.height, len(lines))]
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, m.width, "…")
+	}
+	return strings.Join(lines, "\n")
 }
